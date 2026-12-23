@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.2.0（2026-12-24）
+
+- 新增 `compare` action：基线（`comps` 当前摆放或 `base_place`）与候选 `place`/`place_data` 并排渲染对比 PNG，两侧共用同一坐标范围与比例尺；输出 `left / right / delta`，PNG 经 DSH 附件服务回传；缺 matplotlib 时仍返回两侧指标并提示未出图。
+- 渲染统一视觉语言并加图例：黑框板框、浅蓝器件 bbox、灰焊盘、蓝 MST 飞线、红叉交叉点；`eval` 单张图与 `compare` 对比图共用同一绘制函数。
+- 测试更新为 Python 6 项、DSH mock 契测 17 项。
+
 ## 0.1.0（2026-12-24）
 
 - 首次以 DSH 插件形态发布：`dsh-pcb-layout-sandbox`。

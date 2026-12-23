@@ -1,6 +1,6 @@
 {
   "name": "dsh-pcb-layout-sandbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH PCB 布局几何沙盘：在 EDA 插件改器件位置/角度前，先用随包引擎模拟焊盘、飞线交叉、ratsnest 与硬约束，选出合法且更优的排布再落位。1 个工具 / 1 个技能 / 纯 Python 标准库引擎。",
   "type": "module",
   "main": "index.js",
@@ -16,6 +16,7 @@
     "examples",
     "skills",
     "test",
+    "AGENTS.md",
     "pyproject.toml",
     "README.md",
     "CHANGELOG.md",
