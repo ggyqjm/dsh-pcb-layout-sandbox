@@ -51,6 +51,7 @@
 
 ## 工具返回约定（DSH）
 
-- 返回体：`{ok, action, exit_code, summary, data, ...}`；`ok=false` 且 `exit_code=1` 是领域结果（约束不合法 / verify 不一致），`data` 仍有效；`exit_code=2` 时 `error={code,message,hint}` 是参数/数据错误。
-- `eval` 的 stdout 全量 JSON 在 `data`；也可以给 `json` 参数另存文件；给 `png` 时 Environment 有 matplotlib 就回传图片附件，否则 `pngNote` 说明。
+- 返回体：`{ok, action, exit_code, summary, data, ...}`；`ok=false` 且 `exit_code=1` 是领域结果（约束不合法 / verify 不一致）或 compare 未出图，`data` 仍有效；`exit_code=2` 时 `error={code,message,hint}` 是参数/数据错误。
+- `eval` 的 stdout 全量 JSON 在 `data`；也可以给 `json` 参数另存文件；给 `png` 时 Environment 有 matplotlib 就回传单张图附件，否则 `pngNote` 说明。
+- `compare` 的 `data = {ok, png, left, right, delta}`：`left` 是基线（现状或 `base_place`）、`right` 是候选 `place`；`delta.crossings / delta.ratsnest_mil` 为「候选 − 基线」；`png` 给了且环境有 matplotlib 就回传并排对比图附件（两子图共用同一坐标范围与比例尺，图例：器件 bbox/焊盘/MST 飞线/红叉交叉）。
 - `action="describe"` 给出机器可读的能力清单与输入格式。
