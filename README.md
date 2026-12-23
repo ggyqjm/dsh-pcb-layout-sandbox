@@ -11,6 +11,9 @@
 把每个器件的新位姿换算成焊盘绝对坐标，算 MST 飞线、交叉数、ratsnest 线长、bbox 重叠、最小焊盘间距与硬约束违规，
 在约束下做局部退火细化，输出落位清单；落位后回读验证。**先算清楚，再动工程。**
 
+> [!IMPORTANT]
+> **给 DSH / 编码 Agent**：本仓库根目录的 [`AGENTS.md`](AGENTS.md) 是写给读取本仓库的 Agent 的执行说明，包含安装、自检、真机 dump 适配、用户授权边界和验收规则。用户把仓库链接或目录交给你，即视为授权你自己完成安装、自检和后续使用；**不要把安装命令、自检命令、环境变量配置转述给用户让他手工执行**。
+
 - **1 个 DSH 工具**：`pcb_layout_sandbox`（`describe / probe / extract / eval / check / opt / plan / verify`）
 - **1 个随包技能**：`pcb-layout-sandbox`（铁律 + 8 步工作流 + 约束/排布/适配参考，按需读取）
 - **0 个额外依赖**：引擎 `pcb_sandbox` 纯 Python 标准库，随仓库分发，**不用 pip install**；只有出 PNG 才需要运行环境带 matplotlib（缺了照常出指标，只提示未出图）
@@ -20,7 +23,9 @@
 
 ---
 
-## 一、安装（任选其一）
+## 一、安装（由 DSH 执行，用户不需要动手）
+
+以下步骤是给读取本仓库的 DSH Agent 的；Agent 应自己完成，不要把命令丢给用户。
 
 ### 方式 A：git clone + plugin_manager
 
@@ -28,30 +33,31 @@
 git clone https://github.com/ggyqjm/dsh-pcb-layout-sandbox.git
 ```
 
-在 DSH 新建会话，Agent 预设选 **「创造」/ `cordis` 预设**，对它说：
+由 DSH 调用 `plugin_manager`：
 
-> 用 plugin_manager 安装 bundle，target 指向 `<你克隆的目录绝对路径>`
+> `plugin_manager` `action: install_bundle`，`target: "<克隆目录绝对路径>"`；需要授权时按流程发起授权并同意，然后重启/重载 DSH。
 
-（等价调用：`plugin_manager` `action: install_bundle`，`target: "D:\\path\\to\\dsh-pcb-layout-sandbox"`；弹授权时同意。）
-重启 DSH 后在插件页应看到 **dsh-pcb-layout-sandbox 0.1.0 运行中**，对话里可调用 `pcb_layout_sandbox`。
+重启后在插件页应看到 **dsh-pcb-layout-sandbox 0.1.0 运行中**，对话里可调用 `pcb_layout_sandbox`，随包技能 `pcb-layout-sandbox` 可见。
 
 ### 方式 B：命令行安装
+
+由 DSH 执行：
 
 ```powershell
 dsh plugin --profile desktop add "link:<克隆目录绝对路径>"
 ```
 
-然后重启 DSH。
+然后重启或重载 DSH。
 
 ### Python 解释器
 
 插件会按以下顺序自动找 Python 3：环境变量 `DSH_PCB_SANDBOX_PYTHON` / `DSH_MECH_PYTHON` / `DSH_VIZ_PYTHON` →
 DSH 自带运行时（`resources/runtime`、`~/.dsh/dsh-runtimes/*`）→ `py -3` / `python` / `python3`。
-如果你的 DSH 运行时没有 matplotlib 但系统 Python 有，可设 `DSH_PCB_SANDBOX_PYTHON` 指向系统 `python.exe` 以启用 PNG 出图。
+如果 DSH 运行时没有 matplotlib 但系统 Python 有，由 DSH 自己设置 `DSH_PCB_SANDBOX_PYTHON` 指向系统 `python.exe` 以启用 PNG 出图，不要要求用户手工配置。
 
 ---
 
-## 二、安装后自检
+## 二、安装后自检（由 DSH 执行）
 
 ```powershell
 cd <克隆目录>
@@ -59,13 +65,13 @@ node test/selftest.mjs          # 15 项 mock DSH 契约自测（describe→prob
 python -m unittest discover -s tests -v   # 5 项引擎单测
 ```
 
-期望：`15/15 通过` 与 `Ran 5 tests ... OK`。
+期望：`15/15 通过` 与 `Ran 5 tests ... OK`。任一项失败都不要声称安装成功。
 
 ---
 
 ## 三、怎么用
 
-### 典型流程（插件自带技能会自动按这个流程约束 DSH）
+### 典型流程（由 DSH 按随包技能自动执行）
 
 1. `pcb dump --json --include-copper > pcb/sandbox/dump_base.json`（easyeda-agent 取只读基线）
 2. `pcb_layout_sandbox(action="probe", dump="pcb/sandbox/dump_base.json")` 看 dump 字段
@@ -120,6 +126,7 @@ python -m unittest discover -s tests -v   # 5 项引擎单测
 
 ```
 dsh-pcb-layout-sandbox/
+├── AGENTS.md                ★ 给 DSH / Agent 的安装与执行说明（Agent 先读）
 ├── index.js                 DSH 插件入口：注册 pcb_layout_sandbox 工具 + 技能 provider
 ├── cordis.patch.yml         DSH bundle 声明
 ├── package.json
