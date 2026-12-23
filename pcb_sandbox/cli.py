@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""pcb-sandbox CLI：probe / extract / eval / check / opt / plan / verify / describe
+"""pcb-sandbox CLI：probe / extract / eval / compare / check / opt / plan / verify / describe
 
-退出码：0 成功且合法/一致；1 约束违规或 verify 不一致；2 数据/用法错误（结构化错误 JSON 打到 stderr）。
+退出码：0 成功且合法/一致；1 约束违规、verify 不一致或 PNG 未能渲染；2 数据/用法错误（结构化错误 JSON 打到 stderr）。
 所有子命令只读输入文件；唯一写的是 --out/--json/--png 指定的输出文件。
 """
 import argparse
@@ -15,7 +15,7 @@ from .evaluate import evaluate, get_pad_idx, resolve_pad
 from .geometry import norm_rot, rot_diff
 from .model import (DEFAULT_EXCLUDE, cmd_probe, extract_from_dump, jdump, jload, place_all)
 from .optimize import optimize
-from .render import render
+from .render import render, render_compare
 
 
 def _load_cons(path):
@@ -24,6 +24,24 @@ def _load_cons(path):
 
 def _summary(m):
     return {k: v for k, v in m.items() if k not in ("crossings_detail",)}
+
+
+def _panel_brief(m):
+    """compare 输出里的单侧摘要（不含 crossings_detail）。"""
+    return {
+        "legal": m.get("legal"),
+        "crossings": m.get("crossings"),
+        "ratsnest_mil": round(m.get("ratsnest_mil", 0.0), 1),
+        "bbox_overlap_count": len(m.get("bbox_overlaps") or []),
+        "min_pad_gap_mil": m.get("min_pad_gap_mil"),
+        "constraint_violation_count": m.get("constraint_violation_count", 0),
+        "constraint_violations": m.get("constraint_violations", []),
+    }
+
+
+def _panel_title(label, m):
+    return "%s: crossings=%d  ratsnest=%.0f mil  legal=%s" % (
+        label, m["crossings"], m["ratsnest_mil"], m["legal"])
 
 
 # ---------------- 子命令 ----------------
@@ -76,6 +94,50 @@ def cmd_eval_cli(args):
             print("[warn] %s" % r.get("reason"), file=sys.stderr)
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0 if m["legal"] else 1
+
+
+def cmd_compare_cli(args):
+    """现状（或 base_place）对比候选 place：同一坐标范围并排渲染 PNG，并给两侧指标与差值。"""
+    comps = jload(args.comps)
+    cons = _load_cons(args.constraints)
+    if args.exclude is not None:
+        cons["exclude_nets"] = [x.strip() for x in args.exclude.split(",") if x.strip()]
+    base_place = jload(args.base_place) if args.base_place else None
+    cand_place = jload(args.place)
+    outline = comps.get("outline")
+    sides = []
+    for label, placement in ((args.left_label or "CURRENT", base_place),
+                             (args.right_label or "CANDIDATE", cand_place)):
+        placed = place_all(comps, placement)
+        m, edges, _ = evaluate(placed, outline, cons)
+        sides.append((label, placed, m, edges))
+    panels = [{"placed": placed, "edges": edges, "crossings": m["crossings_detail"],
+               "outline": outline, "title": _panel_title(label, m)}
+              for label, placed, m, edges in sides]
+    r = render_compare(panels, outline, args.png, args.title)
+    left_m, right_m = sides[0][2], sides[1][2]
+    data = {
+        "ok": bool(r.get("ok")),
+        "png": args.png if r.get("ok") else None,
+        "left": _panel_brief(left_m),
+        "right": _panel_brief(right_m),
+        "delta": {
+            "crossings": right_m["crossings"] - left_m["crossings"],
+            "ratsnest_mil": round(right_m["ratsnest_mil"] - left_m["ratsnest_mil"], 1),
+            "legal_before": left_m["legal"],
+            "legal_after": right_m["legal"],
+        },
+    }
+    if not r.get("ok"):
+        data["note"] = r.get("reason")
+    if args.json:
+        jdump(data, args.json)
+    if r.get("ok"):
+        print("saved %s" % args.png, file=sys.stderr)
+    else:
+        print("[warn] %s" % r.get("reason"), file=sys.stderr)
+    print(json.dumps(data, ensure_ascii=False, indent=1))
+    return 0 if r.get("ok") else 1
 
 
 def cmd_check_cli(args):
@@ -183,14 +245,15 @@ def cmd_describe(_args):
         "commands": {
             "probe": "打印 dump 结构（顶层键/器件样例/焊盘样例/outline 猜测）",
             "extract": "raw dump → comps.json；--profile 映射字段，--rot-sign 处理旋转方向，--outline 手传板框",
-            "eval": "算 crossings/ratsnest/bbox_overlaps/min_pad_gap/约束违规；--place 候选、--png 出图、--json 存全量、--dist A.1:B.2",
+            "eval": "算 crossings/ratsnest/bbox_overlaps/min_pad_gap/约束违规；--place 候选、--png 出单张图、--json 存全量、--dist A.1:B.2",
+            "compare": "基线（现状或 --base-place）vs 候选 --place 并排对比 PNG（同一坐标范围）：--comps --place --png，可 --constraints/--exclude/--left-label/--right-label/--title/--json；输出两侧指标与 delta",
             "check": "只查约束合法性（LEGAL/ILLEGAL）",
             "opt": "从 seed（或现状）做满足约束的模拟退火细化：平移/旋转/同网对齐；--iters --time-limit --seed-rng --grid --cross-weight",
             "plan": "输出落位计划（des/pid/from/to），只读",
             "verify": "落位回读后：before comps + after comps + place → 逐器件位姿/逐焊盘坐标比对（>0.05 mil 报错）",
             "describe": "本帮助的 JSON 版",
         },
-        "exit_codes": {"0": "成功且 legal / verify OK", "1": "约束违规或 verify 不一致", "2": "数据/用法错误（stderr 为结构化 JSON）"},
+        "exit_codes": {"0": "成功且 legal / verify OK / compare 已出图", "1": "约束违规、verify 不一致或 compare 未出图", "2": "数据/用法错误（stderr 为结构化 JSON）"},
     }
     print(json.dumps(doc, ensure_ascii=False, indent=1))
     return 0
@@ -217,6 +280,15 @@ def build_parser():
     p.add_argument("--dist", action="append", default=[]); p.add_argument("--json", default=None)
     p.add_argument("--png", default=None); p.add_argument("--title", default=None)
     p.set_defaults(fn=cmd_eval_cli)
+
+    p = sub.add_parser("compare")
+    p.add_argument("--comps", required=True); p.add_argument("--place", required=True)
+    p.add_argument("--base-place", default=None, help="基线摆放 JSON；缺省用 comps 当前摆放")
+    p.add_argument("--constraints", default=None); p.add_argument("--exclude", default=None)
+    p.add_argument("--png", required=True); p.add_argument("--title", default=None)
+    p.add_argument("--left-label", default=None); p.add_argument("--right-label", default=None)
+    p.add_argument("--json", default=None)
+    p.set_defaults(fn=cmd_compare_cli)
 
     p = sub.add_parser("check")
     p.add_argument("--comps", required=True); p.add_argument("--place", default=None)
