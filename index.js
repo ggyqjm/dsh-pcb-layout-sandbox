@@ -79,6 +79,7 @@ const REQUIRED = {
   probe: ['dump'],
   extract: ['dump', 'out'],
   eval: ['comps'],
+  compare: ['comps', 'png'],
   check: ['comps', 'constraints'],
   opt: ['comps', 'constraints', 'out'],
   plan: ['comps'],
@@ -103,6 +104,18 @@ const FLAG_MAP = {
     ['json', '--json', 'path'],
     ['png', '--png', 'path'],
     ['title', '--title', 'string'],
+  ],
+  compare: [
+    ['comps', '--comps', 'path'],
+    ['place', '--place', 'path'],
+    ['base_place', '--base-place', 'path'],
+    ['constraints', '--constraints', 'path'],
+    ['exclude', '--exclude', 'string'],
+    ['png', '--png', 'path'],
+    ['title', '--title', 'string'],
+    ['left_label', '--left-label', 'string'],
+    ['right_label', '--right-label', 'string'],
+    ['json', '--json', 'path'],
   ],
   check: [
     ['comps', '--comps', 'path'],
@@ -146,7 +159,7 @@ function buildCliArgs(args, workspace) {
     return { action, error: { code: 'E_ACTION', message: `未知 action：${action || '(空)'}`, hint: `可用：${Object.keys(REQUIRED).join(' / ')}` } }
   }
   const missing = REQUIRED[action].filter((key) => isMissing(args[key]))
-  if (['plan', 'verify'].includes(action) && isMissing(args.place) && isMissing(args.place_data)) {
+  if (['plan', 'verify', 'compare'].includes(action) && isMissing(args.place) && isMissing(args.place_data)) {
     missing.push('place')
   }
   if (missing.length) {
@@ -209,6 +222,17 @@ function summarize(action, ok, data, text, error) {
         `最小焊盘距=${fmt(data.min_pad_gap_mil)} mil  违规=${data.constraint_violation_count ?? 0}` +
         (top ? `（${top}${viol.length > 3 ? ' …' : ''}）` : '')
     }
+    case 'compare': {
+      const l = data.left || {}
+      const r = data.right || {}
+      const d = data.delta || {}
+      const deltaCross = typeof d.crossings === 'number' ? `${d.crossings > 0 ? '+' : ''}${d.crossings}` : '?'
+      const deltaLen = typeof d.ratsnest_mil === 'number' ? `${d.ratsnest_mil > 0 ? '+' : ''}${fmt(d.ratsnest_mil)} mil` : '?'
+      return `compare：基线 ${l.legal ? 'legal' : 'illegal'}(${l.crossings} 交叉/${fmt(l.ratsnest_mil)} mil) → ` +
+        `候选 ${r.legal ? 'legal' : 'illegal'}(${r.crossings} 交叉/${fmt(r.ratsnest_mil)} mil)，` +
+        `Δ交叉=${deltaCross}  Δ线长=${deltaLen}` +
+        (data.ok ? `；对比图=${data.png}` : `；未出图：${data.note || 'matplotlib 不可用'}`)
+    }
     case 'check':
       return text || (data.legal ? 'LEGAL' : 'ILLEGAL')
     case 'opt':
@@ -246,7 +270,7 @@ function parseStructuredError(stderr) {
 // --------------------------------------------------------------------------
 // 工具定义
 // --------------------------------------------------------------------------
-const ACTION_ENUM = ['describe', 'probe', 'extract', 'eval', 'check', 'opt', 'plan', 'verify']
+const ACTION_ENUM = ['describe', 'probe', 'extract', 'eval', 'compare', 'check', 'opt', 'plan', 'verify']
 
 function registerTools(ctx) {
   ctx.tools.register(defineTool({
@@ -254,6 +278,7 @@ function registerTools(ctx) {
     description:
       '只读 PCB 器件布局几何沙盘（不是 DRC）。给定 dump / comps.json 和候选 place.json，算出每个焊盘的新坐标，' +
       '评估飞线交叉 crossings、ratsnest 线长、bbox 重叠、最小焊盘间距与硬约束违规，可选出 PNG；' +
+      'compare 可把基线（现状或 base_place）与候选方案按同一坐标范围并排渲染对比图并给两侧指标/差值；' +
       '还能在约束下做模拟退火局部细化（opt）、输出落位清单（plan）、落位后回读验证（verify）。' +
       '涉及改 PCB 器件位置/角度（重排、调坐标、换朝向）时，先用本工具推演，选出 legal=true 且更优的方案再调用 EDA 插件落位；' +
       '用户未授权重排时只汇报不落位；落位后仍须跑官方 pcb drc/check/lint。' +
@@ -265,25 +290,30 @@ function registerTools(ctx) {
         enum: ACTION_ENUM,
         description:
           'describe 自述；probe 看 dump 结构；extract 把 raw dump 抽成 comps.json（--profile 映射字段）；' +
-          'eval 评估候选（占位/交叉/线长/约束，出 JSON/PNG）；check 只判约束 LEGAL/ILLEGAL；' +
+          'eval 评估候选（焊盘位置/交叉/线长/约束，出 JSON 和单张 PNG）；' +
+          'compare 基线（现状或 base_place）对候选 place 并排渲染对比图（同一坐标范围）并返回两侧指标与差值；' +
+          'check 只判约束 LEGAL/ILLEGAL；' +
           'opt 约束下局部搜索（建议先有手排 seed）；plan 输出落位计划（只读）；' +
           'verify 比对落位前后 comps 与期望 place（>0.05 mil 报错）。',
       },
       workspace: { type: 'string', description: '工程工作目录（缺省会话工作目录）；相对路径都以它为基准' },
       dump: { type: 'string', description: 'action=probe/extract：easyeda-agent `pcb dump --json` 导出的原始 dump 路径' },
       out: { type: 'string', description: 'action=extract/opt 必填，action=plan 可选：输出 JSON 路径（父目录自动创建）' },
-      comps: { type: 'string', description: 'action=eval/check/opt/plan：extract 得到的 comps.json 路径' },
-      place: { type: 'string', description: 'action=eval/check/plan/verify：候选摆放 JSON 文件路径 {"R2":[x,y,rot],...}（只写要动的器件，其余保持原位）' },
-      place_data: { type: 'json', description: 'action=eval/check/plan/verify：直接传候选摆放对象，免写文件；与 place 二选一（给了它就不用 place）' },
-      constraints: { type: 'string', description: 'action=eval/check/opt/plan：约束 JSON 路径（exclude_nets/fixed/board_margin/body_gap/rotations/rules）' },
+      comps: { type: 'string', description: 'action=eval/compare/check/opt/plan：extract 得到的 comps.json 路径' },
+      place: { type: 'string', description: 'action=eval/compare/check/plan/verify：候选摆放 JSON 文件路径 {"R2":[x,y,rot],...}（只写要动的器件，其余保持原位）' },
+      place_data: { type: 'json', description: 'action=eval/compare/check/plan/verify：直接传候选摆放对象，免写文件；与 place 二选一（给了它就不用 place）' },
+      base_place: { type: 'string', description: 'action=compare：基线摆放 JSON 路径；缺省用 comps 里的当前摆放作为基线' },
+      constraints: { type: 'string', description: 'action=eval/compare/check/opt/plan：约束 JSON 路径（exclude_nets/fixed/board_margin/body_gap/rotations/rules）' },
       profile: { type: 'string', description: 'action=extract：字段映射 profile JSON；缺省用随包 profiles/easyeda.json' },
       outline: { type: 'string', description: 'action=extract：手动指定板框 "minX,minY,maxX,maxY"（mil）' },
       rot_sign: { type: 'number', enum: [-1, 1], description: 'action=extract：旋转方向符号，默认 1；往返自检失败时试 -1' },
-      exclude: { type: 'string', description: 'action=eval：统计交叉/飞线时排除的网络，逗号分隔；缺省用约束里的 exclude_nets，再缺省 GND,VCC5' },
+      exclude: { type: 'string', description: 'action=eval/compare：统计交叉/飞线时排除的网络，逗号分隔；缺省用约束里的 exclude_nets，再缺省 GND,VCC5' },
       dist: { type: 'json', description: 'action=eval：焊盘中心距查询，字符串数组，如 ["C5.1:U1.31","C6.1:U1.40"]' },
-      json: { type: 'string', description: 'action=eval：把全量评估结果另存为 JSON 的路径' },
-      png: { type: 'string', description: 'action=eval：渲染 PNG 的路径（需运行环境有 matplotlib；没有则提示未出图，eval 仍返回 JSON）' },
-      title: { type: 'string', description: 'action=eval：PNG 标题' },
+      json: { type: 'string', description: 'action=eval/compare：把评估或对比结果另存为 JSON 的路径' },
+      png: { type: 'string', description: 'action=eval/compare：渲染 PNG 的路径（eval 单张图；compare 并排对比图；需运行环境有 matplotlib，没有则提示未出图，指标仍返回）' },
+      title: { type: 'string', description: 'action=eval/compare：PNG 标题（compare 时是整张对比图的总标题）' },
+      left_label: { type: 'string', description: 'action=compare：左侧（基线）子图标签，缺省 CURRENT' },
+      right_label: { type: 'string', description: 'action=compare：右侧（候选）子图标签，缺省 CANDIDATE' },
       seed: { type: 'string', description: 'action=opt：起始摆放 JSON 路径（建议先手排 seed 再细化；缺省从现状开始）' },
       before: { type: 'string', description: 'action=verify：落位前抽取的 comps.json 路径' },
       after: { type: 'string', description: 'action=verify：落位并重新 extract 得到的 comps_after.json 路径' },
@@ -308,7 +338,7 @@ function registerTools(ctx) {
         return { ok: false, action, error: built.error, summary: summarize(action, false, null, '', built.error) }
       }
       let placeFile = null
-      if (['eval', 'check', 'plan', 'verify'].includes(action) && args?.place_data && typeof args.place_data === 'object') {
+      if (['eval', 'compare', 'check', 'plan', 'verify'].includes(action) && args?.place_data && typeof args.place_data === 'object') {
         placeFile = join(workspace, `.pcb-sandbox-place-${process.pid}-${Date.now()}.json`)
         writeFileSync(placeFile, JSON.stringify(args.place_data, null, 1), 'utf8')
         const idx = built.cli.indexOf('--place')
@@ -364,7 +394,7 @@ function registerTools(ctx) {
         if (error) payload.error = error
         if (stderr && run.code === 2) payload.stderr = stderr.slice(0, 1200)
 
-        if (action === 'eval' && args?.png) {
+        if ((action === 'eval' || action === 'compare') && args?.png) {
           const pngAbs = resolvePathArg(args.png, workspace)
           if (existsSync(pngAbs)) {
             const saved = await saveImageRef(ctx, pngAbs)
@@ -372,8 +402,9 @@ function registerTools(ctx) {
             if (saved.note) payload.pngNote = saved.note
             payload.png = pngAbs
           } else {
-            payload.pngNote = stderr.split(/\r?\n/).find((line) => line.includes('matplotlib') || line.includes('warn')) ||
-              'PNG 未生成：运行环境可能缺少 matplotlib；eval 指标仍已返回 JSON。可设置 DSH_PCB_SANDBOX_PYTHON 指向带 matplotlib 的 Python。'
+            payload.pngNote = (data && (data.note || data.pngNote)) ||
+              stderr.split(/\r?\n/).find((line) => line.includes('matplotlib') || line.includes('warn')) ||
+              'PNG 未生成：运行环境可能缺少 matplotlib；指标仍已返回 JSON。可设置 DSH_PCB_SANDBOX_PYTHON 指向带 matplotlib 的 Python。'
           }
         }
         return payload
