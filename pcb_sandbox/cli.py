@@ -1,0 +1,264 @@
+# -*- coding: utf-8 -*-
+"""pcb-sandbox CLI：probe / extract / eval / check / opt / plan / verify / describe
+
+退出码：0 成功且合法/一致；1 约束违规或 verify 不一致；2 数据/用法错误（结构化错误 JSON 打到 stderr）。
+所有子命令只读输入文件；唯一写的是 --out/--json/--png 指定的输出文件。
+"""
+import argparse
+import json
+import math
+import sys
+
+from . import __version__
+from .errors import SandboxError
+from .evaluate import evaluate, get_pad_idx, resolve_pad
+from .geometry import norm_rot, rot_diff
+from .model import (DEFAULT_EXCLUDE, cmd_probe, extract_from_dump, jdump, jload, place_all)
+from .optimize import optimize
+from .render import render
+
+
+def _load_cons(path):
+    return jload(path) if path else {}
+
+
+def _summary(m):
+    return {k: v for k, v in m.items() if k not in ("crossings_detail",)}
+
+
+# ---------------- 子命令 ----------------
+def cmd_probe_cli(args):
+    info = cmd_probe(jload(args.dump))
+    print(json.dumps(info, ensure_ascii=False, indent=1))
+    if not info.get("components_found"):
+        raise SandboxError("E_SCHEMA_COMPONENTS", "probe 没找到器件列表",
+                           "把顶层结构发我/对照 references/dump-adapter.md 写 profile")
+    return 0
+
+
+def cmd_extract_cli(args):
+    raw = jload(args.dump)
+    profile = jload(args.profile) if args.profile else {}
+    comps, stats = extract_from_dump(raw, profile=profile, outline_override=args.outline,
+                                     rot_sign=args.rot_sign if args.rot_sign in (1, -1) else None)
+    jdump(comps, args.out)
+    stats["out"] = args.out
+    print(json.dumps({"ok": True, **stats}, ensure_ascii=False, indent=1))
+    return 0
+
+
+def cmd_eval_cli(args):
+    comps = jload(args.comps)
+    placement = jload(args.place) if args.place else None
+    cons = _load_cons(args.constraints)
+    if args.exclude is not None:
+        cons["exclude_nets"] = [x.strip() for x in args.exclude.split(",") if x.strip()]
+    placed = place_all(comps, placement)
+    m, edges, _ = evaluate(placed, comps.get("outline"), cons)
+    out = _summary(m)
+    if args.dist:
+        idx = get_pad_idx(placed)
+        out["dist"] = {}
+        for spec in args.dist:
+            a, b = spec.split(":")
+            pa, pb = resolve_pad(idx, a), resolve_pad(idx, b)
+            d = math.hypot(pa["cx"] - pb["cx"], pa["cy"] - pb["cy"])
+            out["dist"][spec] = round(d, 1)
+    if args.json:
+        jdump(m, args.json)
+    if args.png:
+        title = args.title or ("crossings=%d  ratsnest=%.0f mil  legal=%s"
+                               % (m["crossings"], m["ratsnest_mil"], m["legal"]))
+        r = render(placed, edges, m["crossings_detail"], comps.get("outline"), args.png, title)
+        if r.get("ok"):
+            print("saved %s" % args.png, file=sys.stderr)
+        else:
+            print("[warn] %s" % r.get("reason"), file=sys.stderr)
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0 if m["legal"] else 1
+
+
+def cmd_check_cli(args):
+    comps = jload(args.comps)
+    placement = jload(args.place) if args.place else None
+    cons = _load_cons(args.constraints)
+    m, _, _ = evaluate(place_all(comps, placement), comps.get("outline"), cons)
+    if m["legal"]:
+        print("LEGAL: 全部约束通过（规则 %d 条）" % len(cons.get("rules", [])))
+        return 0
+    print("ILLEGAL: %d 条违规" % m["constraint_violation_count"])
+    for v in m["constraint_violations"]:
+        print(" -", v)
+    return 1
+
+
+def cmd_opt_cli(args):
+    comps = jload(args.comps)
+    cons = _load_cons(args.constraints)
+    seed = jload(args.seed) if args.seed else None
+    out_pl, info = optimize(comps, seed, cons, iters=args.iters, time_limit=args.time_limit,
+                            seed_rng=args.seed_rng, grid=args.grid, cross_weight=args.cross_weight,
+                            t0=args.T0, t1=args.T1)
+    jdump(out_pl, args.out)
+    info["out"] = args.out
+    print(json.dumps({"ok": info["best"]["legal"], **info}, ensure_ascii=False, indent=1))
+    return 0 if info["best"]["legal"] else 1
+
+
+def cmd_plan_cli(args):
+    comps = jload(args.comps)
+    placement = jload(args.place)
+    cons = _load_cons(args.constraints) if args.constraints else {}
+    m, _, _ = evaluate(place_all(comps, placement), comps.get("outline"), cons)
+    pid_by_des = {c["des"]: c.get("pid") for c in comps["comps"]}
+    changes = []
+    for c in comps["comps"]:
+        des = c["des"]
+        if des not in placement:
+            continue
+        tx, ty, tr = placement[des]
+        tr = norm_rot(tr)
+        if abs(tx - c["x"]) < 1e-6 and abs(ty - c["y"]) < 1e-6 and rot_diff(tr, c["rot"]) < 1e-6:
+            continue
+        changes.append({"des": des, "pid": pid_by_des.get(des),
+                        "from": [c["x"], c["y"], norm_rot(c["rot"])], "to": [tx, ty, tr]})
+    plan = {"legal": m["legal"], "crossings": m["crossings"], "ratsnest_mil": m["ratsnest_mil"],
+            "constraint_violation_count": m["constraint_violation_count"],
+            "constraint_violations": m["constraint_violations"], "changes": changes}
+    if args.out:
+        jdump(plan, args.out)
+    print(json.dumps(plan, ensure_ascii=False, indent=1))
+    return 0 if m["legal"] else 1
+
+
+def cmd_verify_cli(args):
+    before = jload(args.before)
+    after = jload(args.after)
+    placement = jload(args.place)
+    placed_before = {c["des"]: c for c in place_all(before, placement)}
+    placed_after = {c["des"]: c for c in place_all(after, None)}
+    bad = []
+    max_pad_err = 0.0
+    checked = 0
+    for des, cb in placed_before.items():
+        if des not in placed_after:
+            bad.append("%s: after 里不存在" % des)
+            continue
+        ca = placed_after[des]
+        tx, ty, tr = placement.get(des, [cb["x"], cb["y"], cb["rot"]])
+        if abs(ca["x"] - tx) > 0.05 or abs(ca["y"] - ty) > 0.05 or rot_diff(ca["rot"], tr) > 0.05:
+            bad.append("%s: 锚点/角度实际 (%s,%s,%s) ≠ 期望 (%s,%s,%s)"
+                       % (des, ca["x"], ca["y"], norm_rot(ca["rot"]), tx, ty, norm_rot(tr)))
+        pb = {p["num"]: p for p in cb["pads"]}
+        pa = {p["num"]: p for p in ca["pads"]}
+        if set(pb) != set(pa):
+            bad.append("%s: 焊盘编号集合不一致" % des)
+            continue
+        one = {"comps": [dict(bc, x=tx, y=ty, rot=tr) for bc in before["comps"] if bc["des"] == des]}
+        exp = {p["num"]: p for p in place_all(one, None)[0]["pads"]}
+        for num in exp:
+            e = math.hypot(exp[num]["cx"] - pa[num]["cx"], exp[num]["cy"] - pa[num]["cy"])
+            max_pad_err = max(max_pad_err, e)
+            checked += 1
+            if e > 0.05:
+                bad.append("%s.%s: 焊盘偏差 %.3f mil (期望 %.1f,%.1f 实际 %.1f,%.1f)" % (
+                    des, num, e, exp[num]["cx"], exp[num]["cy"], pa[num]["cx"], pa[num]["cy"]))
+    res = {"ok": not bad, "comps": len(placed_before), "pads_checked": checked,
+           "max_pad_err_mil": round(max_pad_err, 4), "mismatch_count": len(bad), "mismatches": bad[:30]}
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+    return 0 if not bad else 1
+
+
+def cmd_describe(_args):
+    doc = {
+        "name": "pcb-sandbox", "version": __version__,
+        "what": "只读 PCB 器件布局几何沙盘：飞线交叉/线长/间距/硬约束 + 约束下局部搜索",
+        "is_not": "不是 DRC、不写工程、不算铜/过孔/可布通性；落位后必须用官方 pcb drc/check/lint 验收",
+        "inputs": {
+            "raw dump": "pcb dump --json 的输出（结构随插件版本而异，用 profile 映射字段）",
+            "comps.json": "{outline:{minX,minY,maxX,maxY}, comps:[{des,x,y,rot,pid?,pads:[{num,net,dx,dy,w,h}]}]}",
+            "place.json": "{des:[x,y,rot], ...}（只写要动的器件）",
+            "constraints.json": "{exclude_nets,fixed,board_margin,body_gap,rotations,rules}",
+        },
+        "commands": {
+            "probe": "打印 dump 结构（顶层键/器件样例/焊盘样例/outline 猜测）",
+            "extract": "raw dump → comps.json；--profile 映射字段，--rot-sign 处理旋转方向，--outline 手传板框",
+            "eval": "算 crossings/ratsnest/bbox_overlaps/min_pad_gap/约束违规；--place 候选、--png 出图、--json 存全量、--dist A.1:B.2",
+            "check": "只查约束合法性（LEGAL/ILLEGAL）",
+            "opt": "从 seed（或现状）做满足约束的模拟退火细化：平移/旋转/同网对齐；--iters --time-limit --seed-rng --grid --cross-weight",
+            "plan": "输出落位计划（des/pid/from/to），只读",
+            "verify": "落位回读后：before comps + after comps + place → 逐器件位姿/逐焊盘坐标比对（>0.05 mil 报错）",
+            "describe": "本帮助的 JSON 版",
+        },
+        "exit_codes": {"0": "成功且 legal / verify OK", "1": "约束违规或 verify 不一致", "2": "数据/用法错误（stderr 为结构化 JSON）"},
+    }
+    print(json.dumps(doc, ensure_ascii=False, indent=1))
+    return 0
+
+
+# ---------------- 入口 ----------------
+def build_parser():
+    ap = argparse.ArgumentParser(prog="pcb-sandbox", description="PCB 布局几何沙盘（只读推演；not a DRC）")
+    ap.add_argument("--version", action="version", version="pcb-sandbox " + __version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("probe"); p.add_argument("--dump", required=True); p.set_defaults(fn=cmd_probe_cli)
+
+    p = sub.add_parser("extract")
+    p.add_argument("--dump", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--profile", default=None, help="字段映射 profile JSON（见 profiles/easyeda.json）")
+    p.add_argument("--outline", default=None, help="minX,minY,maxX,maxY")
+    p.add_argument("--rot-sign", type=int, default=0, choices=[-1, 0, 1], help="0=用 profile/默认1")
+    p.set_defaults(fn=cmd_extract_cli)
+
+    p = sub.add_parser("eval")
+    p.add_argument("--comps", required=True); p.add_argument("--place", default=None)
+    p.add_argument("--constraints", default=None); p.add_argument("--exclude", default=None)
+    p.add_argument("--dist", action="append", default=[]); p.add_argument("--json", default=None)
+    p.add_argument("--png", default=None); p.add_argument("--title", default=None)
+    p.set_defaults(fn=cmd_eval_cli)
+
+    p = sub.add_parser("check")
+    p.add_argument("--comps", required=True); p.add_argument("--place", default=None)
+    p.add_argument("--constraints", required=True)
+    p.set_defaults(fn=cmd_check_cli)
+
+    p = sub.add_parser("opt")
+    p.add_argument("--comps", required=True); p.add_argument("--seed", default=None)
+    p.add_argument("--constraints", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--iters", type=int, default=8000); p.add_argument("--time-limit", type=float, default=180)
+    p.add_argument("--seed-rng", type=int, default=1); p.add_argument("--grid", type=float, default=5)
+    p.add_argument("--cross-weight", type=float, default=200)
+    p.add_argument("--T0", type=float, default=3000); p.add_argument("--T1", type=float, default=5)
+    p.set_defaults(fn=cmd_opt_cli)
+
+    p = sub.add_parser("plan")
+    p.add_argument("--comps", required=True); p.add_argument("--place", required=True)
+    p.add_argument("--constraints", default=None); p.add_argument("--out", default=None)
+    p.set_defaults(fn=cmd_plan_cli)
+
+    p = sub.add_parser("verify")
+    p.add_argument("--before", required=True); p.add_argument("--after", required=True)
+    p.add_argument("--place", required=True)
+    p.set_defaults(fn=cmd_verify_cli)
+
+    p = sub.add_parser("describe"); p.set_defaults(fn=cmd_describe)
+    return ap
+
+
+def main(argv=None):
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    try:
+        return int(args.fn(args) or 0)
+    except SandboxError as exc:
+        print(json.dumps(exc.to_dict(), ensure_ascii=False), file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        err = SandboxError("E_VALUE", str(exc))
+        print(json.dumps(err.to_dict(), ensure_ascii=False), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
