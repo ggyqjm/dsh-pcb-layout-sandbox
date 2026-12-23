@@ -1,5 +1,5 @@
 /**
- * 离线自测：用 mock ctx 加载 DSH 插件，走一遍 describe → probe → extract → eval → check
+ * 离线自测：用 mock ctx 加载 DSH 插件，走一遍 describe → probe → extract → eval → compare → check
  * → opt → plan → verify，并检查返回值是无损 JSON。
  *
  * 运行：node test/selftest.mjs
@@ -138,7 +138,7 @@ writeFileSync(join(TMP, 'seed_c5.json'), JSON.stringify({ C5: [115, 470, 0] }), 
 
 try {
   const d = await run({ action: 'describe', ...ws })
-  record('describe 自述', d.ok === true && d.data.version === '0.1.0' && Boolean(d.data.commands?.eval), d.summary)
+  record('describe 自述', d.ok === true && d.data.version === '0.2.0' && Boolean(d.data.commands?.eval), d.summary)
 } catch (e) { record('describe 自述', false, e.message) }
 
 try {
@@ -169,6 +169,21 @@ try {
     e.ok === true && e.exit_code === 0 && e.data.legal === true && Math.abs(e.data.dist['C5.1:U1.1'] - 30) < 0.01 && attached,
     `${e.summary}；${e.image ? 'PNG 已内联' : e.pngNote}`)
 } catch (e) { record('eval 合法候选', false, e.message) }
+
+try {
+  const c = await run({ action: 'compare', comps: 'comps.json', place: 'place_c5.json', constraints: 'constraints.json', png: 'out/compare.png', left_label: 'CURRENT', right_label: 'CANDIDATE', ...ws })
+  const rendered = c.ok === true && c.data?.ok === true && existsSync(join(TMP, 'out/compare.png')) && Boolean(c.image)
+  const degraded = c.exit_code === 1 && c.data?.ok === false && Boolean(c.pngNote)
+  record('compare 基线 vs 候选：并排 PNG 回传或降级提示，两侧指标与 delta 完整',
+    (rendered || degraded) && c.data?.left?.crossings === 0 && c.data?.left?.legal === false
+      && c.data?.right?.legal === true && c.data?.delta?.crossings === 0,
+    `${c.summary}；${rendered ? 'PNG 已内联' : c.pngNote}`)
+} catch (e) { record('compare', false, e.message) }
+
+try {
+  const c = await run({ action: 'compare', comps: 'comps.json', place_data: { C5: [115, 470, 0] }, constraints: 'constraints.json', png: 'out/compare_data.png', ...ws })
+  record('compare 支持 place_data 免落盘', c.data?.right?.legal === true && (Boolean(c.image) || Boolean(c.pngNote)), c.summary)
+} catch (e) { record('compare place_data', false, e.message) }
 
 try {
   const c = await run({ action: 'check', comps: 'comps.json', place_data: { C5: [115, 470, 0] }, constraints: 'constraints.json', ...ws })
