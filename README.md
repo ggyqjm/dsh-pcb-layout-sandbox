@@ -14,12 +14,12 @@
 > [!IMPORTANT]
 > **给 DSH / 编码 Agent**：本仓库根目录的 [`AGENTS.md`](AGENTS.md) 是写给读取本仓库的 Agent 的执行说明，包含安装、自检、真机 dump 适配、用户授权边界和验收规则。用户把仓库链接或目录交给你，即视为授权你自己完成安装、自检和后续使用；**不要把安装命令、自检命令、环境变量配置转述给用户让他手工执行**。
 
-- **1 个 DSH 工具**：`pcb_layout_sandbox`（`describe / probe / extract / eval / check / opt / plan / verify`）
-- **1 个随包技能**：`pcb-layout-sandbox`（铁律 + 8 步工作流 + 约束/排布/适配参考，按需读取）
+- **1 个 DSH 工具**：`pcb_layout_sandbox`（`describe / probe / extract / eval / compare / check / opt / plan / verify`）
+- **1 个随包技能**：`pcb-layout-sandbox`（铁律 + 工作流 + 约束/排布/适配参考，按需读取）
 - **0 个额外依赖**：引擎 `pcb_sandbox` 纯 Python 标准库，随仓库分发，**不用 pip install**；只有出 PNG 才需要运行环境带 matplotlib（缺了照常出指标，只提示未出图）
 - **只读**：沙盘不会也不能改你的 PCB 工程；写工程由 easyeda-agent 按 `plan` 执行，再由 `verify` 校验
 
-> 版本 **0.1.0** · DSH 要求 **≥ 0.2.2** · 作者 **ggyqjm**
+> 版本 **0.2.0** · DSH 要求 **≥ 0.2.2** · 作者 **ggyqjm**
 
 ---
 
@@ -37,7 +37,7 @@ git clone https://github.com/ggyqjm/dsh-pcb-layout-sandbox.git
 
 > `plugin_manager` `action: install_bundle`，`target: "<克隆目录绝对路径>"`；需要授权时按流程发起授权并同意，然后重启/重载 DSH。
 
-重启后在插件页应看到 **dsh-pcb-layout-sandbox 0.1.0 运行中**，对话里可调用 `pcb_layout_sandbox`，随包技能 `pcb-layout-sandbox` 可见。
+重启后在插件页应看到 **dsh-pcb-layout-sandbox 0.2.0 运行中**，对话里可调用 `pcb_layout_sandbox`，随包技能 `pcb-layout-sandbox` 可见。
 
 ### 方式 B：命令行安装
 
@@ -61,11 +61,11 @@ DSH 自带运行时（`resources/runtime`、`~/.dsh/dsh-runtimes/*`）→ `py -3
 
 ```powershell
 cd <克隆目录>
-node test/selftest.mjs          # 15 项 mock DSH 契约自测（describe→probe→extract→eval→check→opt→plan→verify）
-python -m unittest discover -s tests -v   # 5 项引擎单测
+node test/selftest.mjs          # 17 项 mock DSH 契约自测（含 compare 并排对比图）
+python -m unittest discover -s tests -v   # 6 项引擎单测
 ```
 
-期望：`15/15 通过` 与 `Ran 5 tests ... OK`。任一项失败都不要声称安装成功。
+期望：`17/17 通过` 与 `Ran 6 tests ... OK`。任一项失败都不要声称安装成功。
 
 ---
 
@@ -77,9 +77,9 @@ python -m unittest discover -s tests -v   # 5 项引擎单测
 2. `pcb_layout_sandbox(action="probe", dump="pcb/sandbox/dump_base.json")` 看 dump 字段
 3. `pcb_layout_sandbox(action="extract", dump="...", out="pcb/sandbox/comps.json")` → 抽 `comps.json`（自动往返自检）
 4. 写 `pcb/sandbox/constraints.json`（`fixed / board_margin / body_gap / rotations / rules`；模板见 `examples/stopwatch_constraints.json`）
-5. `pcb_layout_sandbox(action="eval", comps="...", constraints="...", json="base.json", png="base.png")` 基线
+5. `pcb_layout_sandbox(action="eval", comps="...", constraints="...", json="base.json", png="base.png")` 基线（出单张现状图）
 6. 手排候选 `place.json`（参考 `skills/pcb-layout-sandbox/references/placement-playbook.md`）；需要细化就 `action="opt"` + `seed`
-7. 候选 `eval` 对比；选 `legal=true`、交叉明显降、ratsnest 不升的
+7. 候选 `eval` 对比；选 `legal=true`、交叉明显降、ratsnest 不升的；用 `action="compare", comps="...", place="cand.json", constraints="...", png="cand_vs_base.png"` 出基线 vs 候选的并排对比图（两侧同一坐标范围/比例尺，返回两侧指标与 delta）
 8. `action="plan"` 出落位清单 → 用 easyeda-agent 逐件落位 → `save → reload → dump → extract` → `action="verify"` 必须 `data.ok=true`
 9. 重布线/铺铜/`pcb drc` / `pcb check` / `pcb layout-lint`；汇报时**沙盘预测数与官方实测数两套都给**
 
@@ -90,13 +90,20 @@ python -m unittest discover -s tests -v   # 5 项引擎单测
 | `describe` | — | 机器可读的能力/输入格式清单 |
 | `probe` | `dump` | 打印 dump 顶层键、器件/焊盘字段样例、outline 猜测 |
 | `extract` | `dump`, `out` | raw dump → `comps.json`；`profile` 映射字段（缺省 `profiles/easyeda.json`）、`outline`、`rot_sign` |
-| `eval` | `comps` | 评估现状或候选（`place` 文件 / `place_data` 对象）：crossings、ratsnest、bbox 重叠、最小间距、约束违规；可 `json` 另存、`png` 出图、`dist` 查点对点距离 |
+| `eval` | `comps` | 评估现状或候选（`place` 文件 / `place_data` 对象）：crossings、ratsnest、bbox 重叠、最小间距、约束违规；可 `json` 另存、`png` 出单张图、`dist` 查点对点距离 |
+| `compare` | `comps`, `place`/`place_data`, `png` | 基线（`comps` 当前摆放或 `base_place`）vs 候选并排渲染对比图（同一坐标范围/比例尺，蓝飞线/红叉/图例/各自指标标题）；返回 `left / right / delta`，并内联回传 PNG |
 | `check` | `comps`, `constraints` | 只判约束 LEGAL / ILLEGAL |
 | `opt` | `comps`, `constraints`, `out` | 约束下局部退火（平移/旋转/同网对齐）；`seed` 可选；输出全器件 `best.json` 与 start/best/changed |
 | `plan` | `comps`, `place`/`place_data` | 只读输出落位清单 `{des,pid,from,to}` |
 | `verify` | `before`, `after`, `place`/`place_data` | 落位回读比对：锚点/角度 >0.05 mil 或焊盘偏差 >0.05 mil 即 mismatch |
 
-返回体：`{ok, action, exit_code, summary, data, ...}`。`exit_code=1` 是领域结果（`eval` 不合法 / `verify` 不一致），`data` 仍完整；`exit_code=2` 时 `error={code,message,hint}` 说明参数/数据错误（如 `E_SCHEMA_PAD`、`E_ROUNDTRIP`、`E_PAD_NOT_FOUND`）。
+返回体：`{ok, action, exit_code, summary, data, ...}`。`exit_code=1` 是领域结果（`eval` 不合法 / `compare` 未出图 / `verify` 不一致），`data` 仍完整；`exit_code=2` 时 `error={code,message,hint}` 说明参数/数据错误（如 `E_SCHEMA_PAD`、`E_ROUNDTRIP`、`E_PAD_NOT_FOUND`）。
+
+### 输出图片
+
+- `eval` + `png`：单张现状/规划图（`figsize 17x13`，dpi 110）。
+- `compare` + `png`：基线 vs 候选并排对比图（每侧 `12x11`，dpi 110），两子图共用同一坐标范围与比例尺；蓝线为每网络 MST 飞线，红叉为不同网络飞线严格交叉点，浅蓝框为器件 bbox，灰块为焊盘，底部有图例，两侧标题各带 `crossings / ratsnest / legal`。
+- 两张图都由运行环境 matplotlib `Agg` 后端直接绘制，不是 EDA 截图；PNG 经 DSH 附件服务回传，缺 matplotlib 时返回指标与 `pngNote`。
 
 ### 指标口径
 
@@ -118,7 +125,7 @@ python -m unittest discover -s tests -v   # 5 项引擎单测
 - 抽完核对 `data.comps / pads / nets` 与 dump 一致；往返自检失败先试 `rot_sign=-1`
 - 详见 `skills/pcb-layout-sandbox/references/dump-adapter.md`
 
-> 0.1.0 的默认 profile 是通用模板，尚未在真实秒表板 dump 上逐字段验证；首次接真实工程请按上面步骤核对。
+> 0.2.0 的默认 profile 是通用模板，尚未在真实秒表板 dump 上逐字段验证；首次接真实工程请按上面步骤核对。
 
 ---
 
@@ -141,8 +148,8 @@ dsh-pcb-layout-sandbox/
 │   ├── SKILL.md             铁律 + 工作流 + 汇报模板
 │   ├── agents/doubao.yaml
 │   └── references/          constraints-and-metrics / placement-playbook / dump-adapter
-├── tests/test_sandbox.py    Python 引擎单测（5 项）
-├── test/selftest.mjs        mock DSH 契约自测（15 项）
+├── tests/test_sandbox.py    Python 引擎单测（6 项）
+├── test/selftest.mjs        mock DSH 契约自测（17 项）
 ├── pyproject.toml           可选：独立 pip 安装 pcb-sandbox CLI
 └── .github/workflows/selftest.yml
 ```
