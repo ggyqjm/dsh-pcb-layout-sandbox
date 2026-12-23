@@ -1,0 +1,55 @@
+{
+  "name": "dsh-pcb-layout-sandbox",
+  "version": "0.1.0",
+  "description": "DSH PCB 布局几何沙盘：在 EDA 插件改器件位置/角度前，先用随包引擎模拟焊盘、飞线交叉、ratsnest 与硬约束，选出合法且更优的排布再落位。1 个工具 / 1 个技能 / 纯 Python 标准库引擎。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "pcb_sandbox",
+    "profiles",
+    "examples",
+    "skills",
+    "test",
+    "pyproject.toml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "cordis.patch.yml"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "pcb",
+    "layout",
+    "placement",
+    "easyeda",
+    "geometry-sandbox"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ggyqjm/dsh-pcb-layout-sandbox.git"
+  },
+  "homepage": "https://github.com/ggyqjm/dsh-pcb-layout-sandbox#readme",
+  "bugs": {
+    "url": "https://github.com/ggyqjm/dsh-pcb-layout-sandbox/issues"
+  },
+  "scripts": {
+    "test": "node test/selftest.mjs"
+  },
+  "author": "ggyqjm"
+}
