@@ -43,7 +43,7 @@ DIP / QFP 的脚通常等间距排成行，**让外围 2 脚器件按脚列逐�
 
 ## 6. 每次候选都要落盘的证据
 
-- `place_candidate.json`（位号 → [x,y,rot]）、`cand_*.json`（eval 的 `json` 输出全量）、`cand_*.png`
+- `place_candidate.json`（位号 → [x,y,rot]）、`cand_*.json`（eval 的 `json` 输出全量）、`cand_*.png`（单张规划图，`eval` 的 `png`）、`cand_vs_base.png`（现版 vs 规划并排对比图，`compare` 的 `png`）
 - 淘汰的候选也记下数字和原因；最终报告给对比表而不是单一数字。
 - 落位前 `action="plan"`、落位后 `action="verify"`（>0.05 mil 即失败）、官方 `pcb drc` / `pcb check` / `pcb layout-lint` 重测。
 - 沙盘预测 ≠ 官方结果：两者都写（例：沙盘基线 153 交叉/54302 mil，官方 lint 149/52378；新方案沙盘 71/43576，官方数落位后实测填）。
