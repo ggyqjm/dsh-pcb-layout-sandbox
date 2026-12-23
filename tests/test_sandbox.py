@@ -163,6 +163,30 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertGreater(json.loads(out)["mismatch_count"], 0)
 
+    def test_compare_render(self):
+        self.run_cli("extract", "--dump", self.write("dump.json", make_dump()), "--out", self.p("comps.json"))
+        self.write("cons.json", CONS)
+        self.write("place.json", {"C5": [115, 470, 0]})
+        rc, out, err = self.run_cli("compare", "--comps", self.p("comps.json"), "--place", self.p("place.json"),
+                                    "--constraints", self.p("cons.json"), "--png", self.p("compare.png"),
+                                    "--json", self.p("cmp.json"), "--left-label", "CURRENT", "--right-label", "CANDIDATE")
+        data = json.loads(out)
+        self.assertFalse(data["left"]["legal"])
+        self.assertTrue(data["right"]["legal"])
+        self.assertEqual(data["delta"]["crossings"], 0)
+        self.assertEqual(data["delta"]["legal_after"], True)
+        if rc == 0:
+            self.assertTrue(data["ok"])
+            self.assertTrue(os.path.exists(self.p("compare.png")))
+            self.assertGreater(os.path.getsize(self.p("compare.png")), 5000)
+            with open(self.p("cmp.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["right"]["legal"], True)
+        else:
+            # 无 matplotlib 环境：指标照常返回，只提示未出图
+            self.assertEqual(rc, 1, err)
+            self.assertFalse(data["ok"])
+            self.assertIn("matplotlib", data.get("note", ""))
+
     def test_structured_error(self):
         rc, out, err = self.run_cli("extract", "--dump", self.p("nope.json"), "--out", self.p("x.json"))
         self.assertEqual(rc, 2)
