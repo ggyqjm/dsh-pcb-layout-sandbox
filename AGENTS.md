@@ -24,16 +24,18 @@ node test/selftest.mjs
 python -m unittest discover -s tests -v
 ```
 
-期望 `15/15 通过` 与 `Ran 5 tests ... OK`。任何一项失败都不要声称安装成功，先排查并修复。
+期望 `17/17 通过` 与 `Ran 6 tests ... OK`。任何一项失败都不要声称安装成功，先排查并修复。
 
-Python 解释器定位顺序：`DSH_PCB_SANDBOX_PYTHON` → `DSH_MECH_PYTHON` → `DSH_VIZ_PYTHON` → DSH 自带运行时 → `py -3` / `python` / `python3`。运行环境缺 matplotlib 时 `eval` 仍会返回全部指标，只是不出 PNG；需要出图再配置带 matplotlib 的 Python，不要因此阻塞流程。
+Python 解释器定位顺序：`DSH_PCB_SANDBOX_PYTHON` → `DSH_MECH_PYTHON` → `DSH_VIZ_PYTHON` → DSH 自带运行时 → `py -3` / `python` / `python3`。运行环境缺 matplotlib 时 `eval` / `compare` 仍会返回全部指标（compare 仍返回左右摘要与 delta），只是不出 PNG；需要出图再配置带 matplotlib 的 Python，不要因此阻塞流程。
 
 ## 3. 在真实 PCB 工程中的执行规则
 
 涉及重排、摆件、改器件坐标或角度时：
 
-1. 先完整读取随包技能 `skills/pcb-layout-sandbox/SKILL.md` 及它按需引用的 references；按其中 8 步工作流执行。
+1. 先完整读取随包技能 `skills/pcb-layout-sandbox/SKILL.md` 及它按需引用的 references；按其中工作流执行。
 2. **先沙盘、后落位**：写出任何 `pcb modify` / `pcb clear` 之前，必须已有往返自检通过的 `comps.json`、基线 `eval`、至少一个 `legal=true` 的候选 `eval`、`plan.json`。
+
+   向用户汇报候选时，先 `action="compare"` 出「基线 vs 候选」并排对比图（`comps` + 候选 `place`/`place_data` + `png`，可给 `constraints`、`left_label`、`right_label`、`title`），并附 `left/right/delta` 指标；单张规划图用 `action="eval"` + `place` + `png`。两张图都靠运行环境带 matplotlib 才能出 PNG；缺 matplotlib 时明确说明未出图，只报数字。
 3. **仿真阶段只读**：沙盘期间禁止 `pcb modify`、`pcb clear`、`pcb pour*`、`pcb route*`、`pcb auto-place`、`pcb place-constrained`、`pcb refine`、`pcb tidy`。
 4. **真机 dump 先 probe 再 extract**：`profiles/easyeda.json` 只是通用模板；真实字段对不上时，按 `references/dump-adapter.md` 用 `probe` 输出写 profile JSON（可传 `rot_sign=-1`），**不要改引擎代码硬编码字段**。
 5. **约束阈值从 easyeda-agent 规则/源码读**，不要拍脑袋；写进 `constraints.json` 并保留来源。
@@ -55,6 +57,6 @@ Python 解释器定位顺序：`DSH_PCB_SANDBOX_PYTHON` → `DSH_MECH_PYTHON` �
 
 ## 5. 边界与诚实性
 
-- `0.1.0` 的默认 easyeda dump profile 尚未在真实秒表板 dump 上逐字段验证；首次接真实工程必须走 `probe → extract` 并核对 `comps / pads / nets` 数量与 `rot_histogram`。
+- `0.2.0` 的默认 easyeda dump profile 尚未在真实秒表板 dump 上逐字段验证；首次接真实工程必须走 `probe → extract` 并核对 `comps / pads / nets` 数量与 `rot_histogram`。
 - 不承诺“100% 复刻人工布局”：引擎负责评估与约束下局部搜索，好的初始排布仍要按 `references/placement-playbook.md` 的脚列对齐、固有置换、分块扫描、通道策略来设计。
 - 未达 `legal=true` 的方案不得落位；不得放宽规则凑过。
