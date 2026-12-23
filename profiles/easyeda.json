@@ -1,0 +1,18 @@
+{
+ "_comment": "easyeda-agent `pcb dump --json` 的字段映射模板。extract 命中不了真实字段时，按 probe 输出把右边改成真实字段名（支持点路径，如 board.components）",
+ "components": "components",
+ "des": ["designator", "designation", "des", "refdes", "ref", "reference", "name"],
+ "x": ["x", "px", "posX", "anchorX", "xMil"],
+ "y": ["y", "py", "posY", "anchorY", "yMil"],
+ "rot": ["rotation", "rot", "angle", "rotationDeg"],
+ "pads": ["pads", "pinList", "pins", "padList", "terminals"],
+ "pid": ["primitiveId", "pid", "id", "uuid"],
+ "num": ["num", "number", "padNumber", "pinNumber", "pin", "name", "id"],
+ "net": ["net", "netName", "net_name", "netLabel"],
+ "px": ["x", "px", "absX", "cx", "centerX", "xMil"],
+ "py": ["y", "py", "absY", "cy", "centerY", "yMil"],
+ "w": ["w", "width", "padWidth", "sizeX", "dx"],
+ "h": ["h", "height", "padHeight", "sizeY", "dy"],
+ "outline": ["outline", "boardOutline", "board", "boardInfo"],
+ "rot_sign": 1
+}

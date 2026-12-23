@@ -1,0 +1,12 @@
+{
+ "_comment": "数字秒表板（STC89C52RC 版）示例约束：fixed 名单按 2026-12-24 重排口径；换项目/口径请改",
+ "exclude_nets": ["GND", "VCC5"],
+ "fixed": ["USB1", "H1", "LED1", "D3", "F1", "C4", "R18"],
+ "board_margin": 10,
+ "body_gap": 8,
+ "rotations": {"U1": [0], "DS1": [0], "RN1": [0], "H1": [0], "USB1": [-90], "H2": [90]},
+ "rules": [
+  {"type": "max_pad_dist", "a": "C5.1", "b": "U1.31", "max": 100, "label": "decap C5->U1.31"},
+  {"type": "max_pad_dist", "a": "C6.1", "b": "U1.40", "max": 100, "label": "decap C6->U1.40"}
+ ]
+}
