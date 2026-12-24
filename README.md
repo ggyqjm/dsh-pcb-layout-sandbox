@@ -9,6 +9,8 @@ DeepSeek Harness 插件，用于在修改 PCB 器件位置或角度前做只读�
 
 把器件的新位姿换算成焊盘绝对坐标，计算 MST 飞线、交叉数、ratsnest 总长、器件 bbox 重叠、最小焊盘间距和约束违规；可以在约束内做局部退火细化、生成落位清单，并在落位后回读核对。写工程仍由 easyeda-agent 完成。
 
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 > 给 DSH / 编码 Agent：仓库根目录的 [`AGENTS.md`](AGENTS.md) 说明安装、自检、真机 dump 适配和验收规则。用户给出仓库链接或目录后，由你完成安装、自检和后续使用，不要把命令转述给用户。
 
 - 1 个 DSH 工具：`pcb_layout_sandbox`（`describe / probe / extract / eval / compare / check / opt / plan / verify`）
@@ -38,6 +40,8 @@ git clone https://github.com/ggyqjm/dsh-pcb-layout-sandbox.git
 
 ```bash
 dsh plugin --profile desktop add "link:<克隆目录绝对路径>"
+# 或直接按源码安装
+dsh plugin --profile web add github:ggyqjm/dsh-pcb-layout-sandbox
 ```
 
 然后重启或重载 DSH。
