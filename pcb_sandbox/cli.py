@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """pcb-sandbox CLI：probe / extract / eval / compare / check / opt / plan / verify / describe
 
-退出码：0 成功且合法/一致；1 约束违规、verify 不一致或 PNG 未能渲染；2 数据/用法错误（结构化错误 JSON 打到 stderr）。
-所有子命令只读输入文件；唯一写的是 --out/--json/--png 指定的输出文件。
+退出码：0 成功且合法/一致；1 约束违规、verify 不一致或指定 --png 时渲染失败；2 数据/用法错误（结构化错误 JSON 打到 stderr）。
+所有子命令只读输入文件；只写 --out/--json/--png 指定的输出文件。
 """
 import argparse
 import json
@@ -50,7 +50,7 @@ def cmd_probe_cli(args):
     print(json.dumps(info, ensure_ascii=False, indent=1))
     if not info.get("components_found"):
         raise SandboxError("E_SCHEMA_COMPONENTS", "probe 没找到器件列表",
-                           "把顶层结构发我/对照 references/dump-adapter.md 写 profile")
+                           "对照 references/dump-adapter.md 写 profile 映射字段")
     return 0
 
 
@@ -111,14 +111,18 @@ def cmd_compare_cli(args):
         placed = place_all(comps, placement)
         m, edges, _ = evaluate(placed, outline, cons)
         sides.append((label, placed, m, edges))
-    panels = [{"placed": placed, "edges": edges, "crossings": m["crossings_detail"],
-               "outline": outline, "title": _panel_title(label, m)}
-              for label, placed, m, edges in sides]
-    r = render_compare(panels, outline, args.png, args.title)
+    if args.png:
+        panels = [{"placed": placed, "edges": edges, "crossings": m["crossings_detail"],
+                   "outline": outline, "title": _panel_title(label, m)}
+                  for label, placed, m, edges in sides]
+        r = render_compare(panels, outline, args.png, args.title)
+        ok = bool(r.get("ok"))
+    else:
+        r, ok = {"ok": True}, True
     left_m, right_m = sides[0][2], sides[1][2]
     data = {
-        "ok": bool(r.get("ok")),
-        "png": args.png if r.get("ok") else None,
+        "ok": ok,
+        "png": args.png if args.png and ok else None,
         "left": _panel_brief(left_m),
         "right": _panel_brief(right_m),
         "delta": {
@@ -128,16 +132,19 @@ def cmd_compare_cli(args):
             "legal_after": right_m["legal"],
         },
     }
-    if not r.get("ok"):
+    if not args.png:
+        data["note"] = "未传 --png，仅返回指标"
+    elif not ok:
         data["note"] = r.get("reason")
     if args.json:
         jdump(data, args.json)
-    if r.get("ok"):
-        print("saved %s" % args.png, file=sys.stderr)
-    else:
-        print("[warn] %s" % r.get("reason"), file=sys.stderr)
+    if args.png:
+        if ok:
+            print("saved %s" % args.png, file=sys.stderr)
+        else:
+            print("[warn] %s" % r.get("reason"), file=sys.stderr)
     print(json.dumps(data, ensure_ascii=False, indent=1))
-    return 0 if r.get("ok") else 1
+    return 0 if ok else 1
 
 
 def cmd_check_cli(args):
@@ -234,26 +241,35 @@ def cmd_verify_cli(args):
 def cmd_describe(_args):
     doc = {
         "name": "pcb-sandbox", "version": __version__,
-        "what": "只读 PCB 器件布局几何沙盘：飞线交叉/线长/间距/硬约束 + 约束下局部搜索",
-        "is_not": "不是 DRC、不写工程、不算铜/过孔/可布通性；落位后必须用官方 pcb drc/check/lint 验收",
+        "what": "只读 PCB 器件布局评估：飞线交叉、线长、间距、约束违规、方案对比、局部微调和落位回读核对",
+        "is_not": "不处理铜皮、过孔、布线可通性和真实间距规则；落位后仍要跑 easyeda-agent 的 pcb drc / check / layout-lint",
+        "defaults": {
+            "extract --out": "pcb/sandbox/comps.json",
+            "opt --out": "pcb/sandbox/best.json",
+            "compare --png": "由 pcb_layout_sandbox 工具补为 pcb/sandbox/compare.png；CLI 不传时只返回指标",
+        },
         "inputs": {
             "raw dump": "pcb dump --json 的输出（结构随插件版本而异，用 profile 映射字段）",
             "comps.json": "{outline:{minX,minY,maxX,maxY}, comps:[{des,x,y,rot,pid?,pads:[{num,net,dx,dy,w,h}]}]}",
-            "place.json": "{des:[x,y,rot], ...}（只写要动的器件）",
+            "place.json": "{des:[x,y,rot], ...}（只写要动的器件；DSH 工具也接受直接传对象）",
             "constraints.json": "{exclude_nets,fixed,board_margin,body_gap,rotations,rules}",
         },
         "commands": {
-            "probe": "打印 dump 结构（顶层键/器件样例/焊盘样例/outline 猜测）",
-            "extract": "raw dump → comps.json；--profile 映射字段，--rot-sign 处理旋转方向，--outline 手传板框",
+            "probe": "打印 dump 结构（顶层键、器件样例、焊盘样例、outline 猜测）",
+            "extract": "raw dump 转 comps.json；--profile 映射字段，--rot-sign 处理旋转方向，--outline 手动指定板框；--out 默认 pcb/sandbox/comps.json",
             "eval": "算 crossings/ratsnest/bbox_overlaps/min_pad_gap/约束违规；--place 候选、--png 出单张图、--json 存全量、--dist A.1:B.2",
-            "compare": "基线（现状或 --base-place）vs 候选 --place 并排对比 PNG（同一坐标范围）：--comps --place --png，可 --constraints/--exclude/--left-label/--right-label/--title/--json；输出两侧指标与 delta",
+            "compare": "对比基线（现状或 --base-place）和候选 --place，输出两侧指标与 delta；传 --png 时按同一坐标范围并排渲染",
             "check": "只查约束合法性（LEGAL/ILLEGAL）",
-            "opt": "从 seed（或现状）做满足约束的模拟退火细化：平移/旋转/同网对齐；--iters --time-limit --seed-rng --grid --cross-weight",
-            "plan": "输出落位计划（des/pid/from/to），只读",
-            "verify": "落位回读后：before comps + after comps + place → 逐器件位姿/逐焊盘坐标比对（>0.05 mil 报错）",
-            "describe": "本帮助的 JSON 版",
+            "opt": "从 seed 或现状做满足约束的模拟退火细化（平移/旋转/同网对齐）；--out 默认 pcb/sandbox/best.json；--iters --time-limit --seed-rng --grid --cross-weight",
+            "plan": "输出落位清单（des/pid/from/to），只读",
+            "verify": "落位回读后，比对 before comps、after comps 和 place 的逐器件位姿及逐焊盘坐标（>0.05 mil 报错）",
+            "describe": "返回本说明",
         },
-        "exit_codes": {"0": "成功且 legal / verify OK / compare 已出图", "1": "约束违规、verify 不一致或 compare 未出图", "2": "数据/用法错误（stderr 为结构化 JSON）"},
+        "exit_codes": {
+            "0": "成功且 legal / verify OK",
+            "1": "约束违规、verify 不一致、opt 结果不合法，或显式指定 --png 时渲染失败",
+            "2": "数据或用法错误（stderr 为结构化 JSON）",
+        },
     }
     print(json.dumps(doc, ensure_ascii=False, indent=1))
     return 0
@@ -261,14 +277,14 @@ def cmd_describe(_args):
 
 # ---------------- 入口 ----------------
 def build_parser():
-    ap = argparse.ArgumentParser(prog="pcb-sandbox", description="PCB 布局几何沙盘（只读推演；not a DRC）")
+    ap = argparse.ArgumentParser(prog="pcb-sandbox", description="PCB 布局几何沙盘（只读评估，不替代 DRC）")
     ap.add_argument("--version", action="version", version="pcb-sandbox " + __version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("probe"); p.add_argument("--dump", required=True); p.set_defaults(fn=cmd_probe_cli)
 
     p = sub.add_parser("extract")
-    p.add_argument("--dump", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--dump", required=True); p.add_argument("--out", default="pcb/sandbox/comps.json")
     p.add_argument("--profile", default=None, help="字段映射 profile JSON（见 profiles/easyeda.json）")
     p.add_argument("--outline", default=None, help="minX,minY,maxX,maxY")
     p.add_argument("--rot-sign", type=int, default=0, choices=[-1, 0, 1], help="0=用 profile/默认1")
@@ -285,7 +301,7 @@ def build_parser():
     p.add_argument("--comps", required=True); p.add_argument("--place", required=True)
     p.add_argument("--base-place", default=None, help="基线摆放 JSON；缺省用 comps 当前摆放")
     p.add_argument("--constraints", default=None); p.add_argument("--exclude", default=None)
-    p.add_argument("--png", required=True); p.add_argument("--title", default=None)
+    p.add_argument("--png", default=None); p.add_argument("--title", default=None)
     p.add_argument("--left-label", default=None); p.add_argument("--right-label", default=None)
     p.add_argument("--json", default=None)
     p.set_defaults(fn=cmd_compare_cli)
@@ -297,7 +313,7 @@ def build_parser():
 
     p = sub.add_parser("opt")
     p.add_argument("--comps", required=True); p.add_argument("--seed", default=None)
-    p.add_argument("--constraints", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--constraints", required=True); p.add_argument("--out", default="pcb/sandbox/best.json")
     p.add_argument("--iters", type=int, default=8000); p.add_argument("--time-limit", type=float, default=180)
     p.add_argument("--seed-rng", type=int, default=1); p.add_argument("--grid", type=float, default=5)
     p.add_argument("--cross-weight", type=float, default=200)
