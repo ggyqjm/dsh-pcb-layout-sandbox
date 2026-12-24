@@ -16,6 +16,7 @@
     "examples",
     "skills",
     "test",
+    "tests",
     "AGENTS.md",
     "pyproject.toml",
     "README.md",
@@ -33,6 +34,9 @@
     "geometry-sandbox"
   ],
   "license": "MIT",
+  "engines": {
+    "dsh": ">=0.2.2"
+  },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "*"
   },
