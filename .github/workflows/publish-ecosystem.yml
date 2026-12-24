@@ -1,5 +1,6 @@
 name: publish-ecosystem
 
+# Re-run trigger after configuring repository secrets.
 on:
   workflow_dispatch:
   push:
