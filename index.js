@@ -77,15 +77,23 @@ function resolvePathArg(value, workspace) {
 // --------------------------------------------------------------------------
 const REQUIRED = {
   probe: ['dump'],
-  extract: ['dump', 'out'],
+  extract: ['dump'],
   eval: ['comps'],
-  compare: ['comps', 'png'],
+  compare: ['comps'],
   check: ['comps', 'constraints'],
-  opt: ['comps', 'constraints', 'out'],
+  opt: ['comps', 'constraints'],
   plan: ['comps'],
   verify: ['before', 'after'],
   describe: [],
 }
+
+const DEFAULTS = {
+  extract: { out: 'pcb/sandbox/comps.json' },
+  compare: { png: 'pcb/sandbox/compare.png' },
+  opt: { out: 'pcb/sandbox/best.json' },
+}
+
+const AUTO_CONSTRAINTS = 'pcb/sandbox/constraints.json'
 
 const FLAG_MAP = {
   probe: [['dump', '--dump', 'path']],
@@ -153,17 +161,50 @@ function isMissing(value) {
   return value === undefined || value === null || (typeof value === 'string' && !value.trim())
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function writeTempJson(workspace, tag, value, tempFiles) {
+  const file = join(workspace, `.pcb-sandbox-${tag}-${process.pid}-${Date.now()}-${tempFiles.length}.json`)
+  writeFileSync(file, JSON.stringify(value, null, 1), 'utf8')
+  tempFiles.push(file)
+  return file
+}
+
+function prepareArgs(rawArgs, workspace, tempFiles) {
+  const input = { ...(rawArgs ?? {}) }
+  const action = String(input.action ?? '').trim()
+  input.action = action
+
+  if (['eval', 'compare', 'check', 'opt', 'plan'].includes(action) && isMissing(input.constraints)) {
+    const guessed = resolve(workspace, AUTO_CONSTRAINTS)
+    if (existsSync(guessed)) input.constraints = guessed
+  }
+  for (const [key, value] of Object.entries(DEFAULTS[action] ?? {})) {
+    if (isMissing(input[key])) input[key] = value
+  }
+
+  for (const key of ['place', 'base_place']) {
+    if (isPlainObject(input[key])) input[key] = writeTempJson(workspace, key, input[key], tempFiles)
+  }
+  if (isMissing(input.place) && isPlainObject(input.place_data)) {
+    input.place = writeTempJson(workspace, 'place', input.place_data, tempFiles)
+  }
+  return input
+}
+
 function buildCliArgs(args, workspace) {
   const action = String(args?.action ?? '').trim()
   if (!Object.prototype.hasOwnProperty.call(REQUIRED, action)) {
     return { action, error: { code: 'E_ACTION', message: `未知 action：${action || '(空)'}`, hint: `可用：${Object.keys(REQUIRED).join(' / ')}` } }
   }
   const missing = REQUIRED[action].filter((key) => isMissing(args[key]))
-  if (['plan', 'verify', 'compare'].includes(action) && isMissing(args.place) && isMissing(args.place_data)) {
+  if (['plan', 'verify', 'compare'].includes(action) && isMissing(args.place)) {
     missing.push('place')
   }
   if (missing.length) {
-    return { action, error: { code: 'E_ARGS', message: `${action} 缺少必填参数：${missing.join('、')}`, hint: '字段含义见 pcb_layout_sandbox 的 action 参数说明或先调用 action="describe"' } }
+    return { action, error: { code: 'E_ARGS', message: `${action} 缺少必填参数：${missing.join('、')}`, hint: '补上参数后重试；action="describe" 可看各字段含义和示例' } }
   }
   const cli = [action]
   for (const [key, flag, kind] of FLAG_MAP[action]) {
@@ -214,6 +255,7 @@ function summarize(action, ok, data, text, error) {
   switch (action) {
     case 'extract':
       return `extract：comps=${data.comps} pads=${data.pads} nets=${data.nets} roundtrip_max_err=${fmt(data.roundtrip_max_err ?? data.roundtrip_max_err_mil, 4)}` +
+        (data.out ? ` → ${data.out}` : '') +
         (Array.isArray(data.warnings) && data.warnings.length ? `；提示：${data.warnings.join('；')}` : '')
     case 'eval': {
       const viol = Array.isArray(data.constraint_violations) ? data.constraint_violations : []
@@ -254,6 +296,31 @@ function summarize(action, ok, data, text, error) {
   }
 }
 
+function nextHint(action) {
+  switch (action) {
+    case 'describe':
+      return '下一步：probe 看 dump 字段，或直接 extract 生成 comps.json'
+    case 'probe':
+      return '下一步：extract 生成 comps.json（不写 out 时默认 pcb/sandbox/comps.json）'
+    case 'extract':
+      return '下一步：写 constraints.json，再用 eval 评估基线'
+    case 'eval':
+      return '看并排对比用 compare；方案确认后 plan'
+    case 'compare':
+      return '方案确认后 plan，落位并回读后再 verify'
+    case 'check':
+      return '合法后 plan；不合法先看 data.constraint_violations'
+    case 'opt':
+      return '检查 data.changed 是否合理，再 eval/compare'
+    case 'plan':
+      return '按 data.changes 落位；保存并回读后 extract，再 verify'
+    case 'verify':
+      return '再运行 easyeda-agent 的 pcb drc / check / layout-lint'
+    default:
+      return ''
+  }
+}
+
 function parseStructuredError(stderr) {
   const raw = String(stderr ?? '').trim()
   if (!raw) return null
@@ -276,52 +343,46 @@ function registerTools(ctx) {
   ctx.tools.register(defineTool({
     name: TOOL_NAME,
     description:
-      '只读 PCB 器件布局几何沙盘（不是 DRC）。给定 dump / comps.json 和候选 place.json，算出每个焊盘的新坐标，' +
-      '评估飞线交叉 crossings、ratsnest 线长、bbox 重叠、最小焊盘间距与硬约束违规，可选出 PNG；' +
-      'compare 可把基线（现状或 base_place）与候选方案按同一坐标范围并排渲染对比图并给两侧指标/差值；' +
-      '还能在约束下做模拟退火局部细化（opt）、输出落位清单（plan）、落位后回读验证（verify）。' +
-      '涉及改 PCB 器件位置/角度（重排、调坐标、换朝向）时，先用本工具推演，选出 legal=true 且更优的方案再调用 EDA 插件落位；' +
-      '用户未授权重排时只汇报不落位；落位后仍须跑官方 pcb drc/check/lint。' +
-      '不确定参数时先 action="describe"。',
+      '离线评估 PCB 器件布局。读 comps.json 和候选摆放，计算焊盘位置、MST 飞线交叉、线长、器件重叠、最小间距和约束违规。' +
+      'eval 出指标或单张图；compare 出基线 vs 候选并排图；opt 在约束内微调；plan 生成落位清单；verify 核对回读坐标。' +
+      '改器件位置或角度前先用它算方案，选定后再交给 easyeda-agent；用户没授权重排时只汇报、不落位。' +
+      '沙盘不处理铜皮、过孔和真实间距规则，结果不能代替 pcb drc / check / lint。',
     parameters: {
       action: {
         type: 'string',
         required: true,
         enum: ACTION_ENUM,
         description:
-          'describe 自述；probe 看 dump 结构；extract 把 raw dump 抽成 comps.json（--profile 映射字段）；' +
-          'eval 评估候选（焊盘位置/交叉/线长/约束，出 JSON 和单张 PNG）；' +
-          'compare 基线（现状或 base_place）对候选 place 并排渲染对比图（同一坐标范围）并返回两侧指标与差值；' +
-          'check 只判约束 LEGAL/ILLEGAL；' +
-          'opt 约束下局部搜索（建议先有手排 seed）；plan 输出落位计划（只读）；' +
-          'verify 比对落位前后 comps 与期望 place（>0.05 mil 报错）。',
+          'describe 看帮助和示例；probe 查看 dump 字段；extract 把 dump 转成 comps.json；' +
+          'eval 评估现状或候选；compare 对比基线和候选并出并排图；check 只查约束；' +
+          'opt 在约束内局部微调；plan 生成落位清单；verify 核对回读坐标。',
       },
-      workspace: { type: 'string', description: '工程工作目录（缺省会话工作目录）；相对路径都以它为基准' },
+      workspace: { type: 'string', description: '工程工作目录（缺省用会话工作目录），相对路径以它为基准' },
       dump: { type: 'string', description: 'action=probe/extract：easyeda-agent `pcb dump --json` 导出的原始 dump 路径' },
-      out: { type: 'string', description: 'action=extract/opt 必填，action=plan 可选：输出 JSON 路径（父目录自动创建）' },
-      comps: { type: 'string', description: 'action=eval/compare/check/opt/plan：extract 得到的 comps.json 路径' },
-      place: { type: 'string', description: 'action=eval/compare/check/plan/verify：候选摆放 JSON 文件路径 {"R2":[x,y,rot],...}（只写要动的器件，其余保持原位）' },
-      place_data: { type: 'json', description: 'action=eval/compare/check/plan/verify：直接传候选摆放对象，免写文件；与 place 二选一（给了它就不用 place）' },
-      base_place: { type: 'string', description: 'action=compare：基线摆放 JSON 路径；缺省用 comps 里的当前摆放作为基线' },
-      constraints: { type: 'string', description: 'action=eval/compare/check/opt/plan：约束 JSON 路径（exclude_nets/fixed/board_margin/body_gap/rotations/rules）' },
-      profile: { type: 'string', description: 'action=extract：字段映射 profile JSON；缺省用随包 profiles/easyeda.json' },
+      out: { type: 'string', description: 'action=extract/opt：输出 JSON 路径。extract 默认 pcb/sandbox/comps.json，opt 默认 pcb/sandbox/best.json；action=plan 可选' },
+      comps: { type: 'string', description: 'action=eval/compare/check/opt/plan：extract 生成的 comps.json 路径' },
+      place: { type: 'string', description: 'action=eval/compare/check/plan/verify：候选摆放，可传文件路径或对象 {"R2":[x,y,rot],...}；只写要动的器件' },
+      place_data: { type: 'json', description: '候选摆放对象（place 的别名，兼容旧调用）' },
+      base_place: { type: 'string', description: 'action=compare：基线摆放，路径或对象；缺省用 comps 当前摆放' },
+      constraints: { type: 'string', description: 'action=eval/compare/check/opt/plan：约束 JSON 路径；省略且存在 pcb/sandbox/constraints.json 时会自动使用' },
+      profile: { type: 'string', description: 'action=extract：字段映射 JSON；缺省用随包 profiles/easyeda.json' },
       outline: { type: 'string', description: 'action=extract：手动指定板框 "minX,minY,maxX,maxY"（mil）' },
       rot_sign: { type: 'number', enum: [-1, 1], description: 'action=extract：旋转方向符号，默认 1；往返自检失败时试 -1' },
-      exclude: { type: 'string', description: 'action=eval/compare：统计交叉/飞线时排除的网络，逗号分隔；缺省用约束里的 exclude_nets，再缺省 GND,VCC5' },
+      exclude: { type: 'string', description: 'action=eval/compare：统计飞线时排除的网络，逗号分隔；缺省用约束里的 exclude_nets，再缺省 GND,VCC5' },
       dist: { type: 'json', description: 'action=eval：焊盘中心距查询，字符串数组，如 ["C5.1:U1.31","C6.1:U1.40"]' },
-      json: { type: 'string', description: 'action=eval/compare：把评估或对比结果另存为 JSON 的路径' },
-      png: { type: 'string', description: 'action=eval/compare：渲染 PNG 的路径（eval 单张图；compare 并排对比图；需运行环境有 matplotlib，没有则提示未出图，指标仍返回）' },
-      title: { type: 'string', description: 'action=eval/compare：PNG 标题（compare 时是整张对比图的总标题）' },
-      left_label: { type: 'string', description: 'action=compare：左侧（基线）子图标签，缺省 CURRENT' },
-      right_label: { type: 'string', description: 'action=compare：右侧（候选）子图标签，缺省 CANDIDATE' },
-      seed: { type: 'string', description: 'action=opt：起始摆放 JSON 路径（建议先手排 seed 再细化；缺省从现状开始）' },
+      json: { type: 'string', description: 'action=eval/compare：另存评估或对比结果的 JSON 路径' },
+      png: { type: 'string', description: 'action=eval/compare：PNG 路径。compare 省略时用 pcb/sandbox/compare.png；eval 省略则不出图。出图需要 matplotlib' },
+      title: { type: 'string', description: 'action=eval/compare：PNG 标题；compare 时是整张图的总标题' },
+      left_label: { type: 'string', description: 'action=compare：左侧基线子图标签，缺省 CURRENT' },
+      right_label: { type: 'string', description: 'action=compare：右侧候选子图标签，缺省 CANDIDATE' },
+      seed: { type: 'string', description: 'action=opt：起始摆放 JSON 路径；缺省从现状开始' },
       before: { type: 'string', description: 'action=verify：落位前抽取的 comps.json 路径' },
       after: { type: 'string', description: 'action=verify：落位并重新 extract 得到的 comps_after.json 路径' },
       iters: { type: 'number', description: 'action=opt：迭代次数，缺省 8000' },
-      time_limit: { type: 'number', description: 'action=opt：时间上限秒，缺省 180' },
+      time_limit: { type: 'number', description: 'action=opt：时间上限（秒），缺省 180' },
       seed_rng: { type: 'number', description: 'action=opt：随机种子，缺省 1' },
-      grid: { type: 'number', description: 'action=opt：网格步长 mil，缺省 5' },
-      cross_weight: { type: 'number', description: 'action=opt：交叉相对线长的权重，缺省 200' },
+      grid: { type: 'number', description: 'action=opt：网格步长（mil），缺省 5' },
+      cross_weight: { type: 'number', description: 'action=opt：交叉数相对线长的权重，缺省 200' },
       T0: { type: 'number', description: 'action=opt：退火初温，缺省 3000' },
       T1: { type: 'number', description: 'action=opt：退火终温，缺省 5' },
     },
@@ -332,29 +393,30 @@ function registerTools(ctx) {
     },
     async execute(args, exec) {
       const workspace = workspaceOf(args ?? {}, ctx, exec)
-      const built = buildCliArgs(args ?? {}, workspace)
+      const tempFiles = []
+      const input = prepareArgs(args ?? {}, workspace, tempFiles)
+      const built = buildCliArgs(input, workspace)
       const action = built.action || 'unknown'
       if (built.error) {
-        return { ok: false, action, error: built.error, summary: summarize(action, false, null, '', built.error) }
-      }
-      let placeFile = null
-      if (['eval', 'compare', 'check', 'plan', 'verify'].includes(action) && args?.place_data && typeof args.place_data === 'object') {
-        placeFile = join(workspace, `.pcb-sandbox-place-${process.pid}-${Date.now()}.json`)
-        writeFileSync(placeFile, JSON.stringify(args.place_data, null, 1), 'utf8')
-        const idx = built.cli.indexOf('--place')
-        if (idx >= 0) built.cli[idx + 1] = placeFile
-        else built.cli.push('--place', placeFile)
+        for (const file of tempFiles) rmSync(file, { force: true })
+        return {
+          ok: false,
+          action,
+          error: built.error,
+          summary: summarize(action, false, null, '', built.error),
+          next: nextHint(action),
+        }
       }
       try {
-        ensureOutputDirs(args ?? {}, workspace)
+        ensureOutputDirs(input, workspace)
         const run = await runSandbox(built.cli, { cwd: workspace, timeoutMs: action === 'opt' ? 300000 : 120000 })
         if (run.spawnError) {
-          const error = { code: 'E_SPAWN', message: `无法启动 Python：${run.spawnError.message ?? run.spawnError}`, hint: '设置 DSH_PCB_SANDBOX_PYTHON 指向可用 Python 3' }
-          return { ok: false, action, exit_code: null, error, summary: summarize(action, false, null, '', error) }
+          const error = { code: 'E_SPAWN', message: `无法启动 Python：${run.spawnError.message ?? run.spawnError}`, hint: '设置 DSH_PCB_SANDBOX_PYTHON 指向可用的 Python 3' }
+          return { ok: false, action, exit_code: null, error, summary: summarize(action, false, null, '', error), next: nextHint(action) }
         }
         if (run.timedOut) {
           const error = { code: 'E_TIMEOUT', message: `${action} 执行超时，已终止`, hint: '减小 iters/time_limit 或检查输入规模' }
-          return { ok: false, action, exit_code: null, error, summary: summarize(action, false, null, '', error) }
+          return { ok: false, action, exit_code: null, error, summary: summarize(action, false, null, '', error), next: nextHint(action) }
         }
         const stdout = String(run.stdout ?? '').trim()
         const stderr = String(run.stderr ?? '').trim()
@@ -371,9 +433,9 @@ function registerTools(ctx) {
         let error = null
         if (run.code === 2) {
           ok = false
-          error = parseStructuredError(stderr) ?? { code: 'E_CLI', message: stderr || '参数或数据错误', hint: '先 action="describe" 对照输入格式' }
+          error = parseStructuredError(stderr) ?? { code: 'E_CLI', message: stderr || '参数或数据错误', hint: '先用 action="describe" 查看输入格式' }
         } else if (run.code === 1) {
-          // eval/check/plan/opt/verify 的领域结果：合法但违规或 verify 不一致，data 仍有效
+          // eval/check/plan/opt/verify 的业务结果：约束不合法或 verify 不一致时 data 仍然有效
           ok = false
           if (!data && !text) {
             const parsed = parseStructuredError(stderr)
@@ -393,9 +455,11 @@ function registerTools(ctx) {
         else if (text) payload.text = text
         if (error) payload.error = error
         if (stderr && run.code === 2) payload.stderr = stderr.slice(0, 1200)
+        const hint = nextHint(action)
+        if (hint) payload.next = hint
 
-        if ((action === 'eval' || action === 'compare') && args?.png) {
-          const pngAbs = resolvePathArg(args.png, workspace)
+        if ((action === 'eval' || action === 'compare') && input.png) {
+          const pngAbs = resolvePathArg(input.png, workspace)
           if (existsSync(pngAbs)) {
             const saved = await saveImageRef(ctx, pngAbs)
             if (saved.image) payload.image = saved.image
@@ -404,17 +468,17 @@ function registerTools(ctx) {
           } else {
             payload.pngNote = (data && (data.note || data.pngNote)) ||
               stderr.split(/\r?\n/).find((line) => line.includes('matplotlib') || line.includes('warn')) ||
-              'PNG 未生成：运行环境可能缺少 matplotlib；指标仍已返回 JSON。可设置 DSH_PCB_SANDBOX_PYTHON 指向带 matplotlib 的 Python。'
+              'PNG 未生成：运行环境可能缺少 matplotlib，指标仍然有效。可把 DSH_PCB_SANDBOX_PYTHON 指向带 matplotlib 的 Python。'
           }
         }
         return payload
       } catch (error) {
         const err = { code: error?.code ?? 'E_TOOL', message: String(error?.message ?? error), hint: error?.code === 'E_PYTHON' ? '设置 DSH_PCB_SANDBOX_PYTHON' : undefined }
-        return { ok: false, action, error: err, summary: summarize(action, false, null, '', err) }
+        return { ok: false, action, error: err, summary: summarize(action, false, null, '', err), next: nextHint(action) }
       } finally {
-        if (placeFile) {
+        for (const file of tempFiles) {
           try {
-            rmSync(placeFile, { force: true })
+            rmSync(file, { force: true })
           } catch {
             /* ignore */
           }
