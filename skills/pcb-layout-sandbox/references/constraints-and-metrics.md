@@ -1,4 +1,4 @@
-# 约束、指标与 opt 说明
+# 约束、指标与 opt
 
 ## constraints.json
 
@@ -19,39 +19,46 @@
 
 | 字段 | 含义 | 使用方 |
 |---|---|---|
-| `exclude_nets` | 飞线统计时排除的网络（默认 GND、VCC5；`[]` 全算） | eval / opt |
-| `fixed` | 不许动的位号 | opt |
-| `board_margin` | 器件焊盘并集 bbox 必须在 outline 内缩该 mil 内 | eval / opt |
-| `body_gap` | 任意两器件 bbox 间隙下限（bbox 是焊盘并集近似，不是真空体） | eval / opt |
-| `rotations` | 某器件允许角度（度，同 dump；默认四向 [0,90,180,270]） | opt |
-| `rules[].type` | `max_pad_dist`（中心距 ≤ max）/ `min_pad_dist`（焊盘边缘距 ≥ min）/ `align_x` `align_y`（pads 的 x/y 跨度 ≤ tol） | eval / opt 硬约束 |
+| `exclude_nets` | 飞线统计时排除的网络（默认 GND、VCC5；`[]` 表示全算） | eval / opt |
+| `fixed` | 不允许移动的位号 | opt |
+| `board_margin` | 器件焊盘并集 bbox 必须位于 outline 内缩该 mil 的范围内 | eval / opt |
+| `body_gap` | 任意两器件 bbox 的间隙下限（bbox 由焊盘并集近似，不是真实器件体） | eval / opt |
+| `rotations` | 某器件允许的角度（度，与 dump 一致；默认四向 [0,90,180,270]） | opt |
+| `rules[].type` | `max_pad_dist`（中心距 ≤ max）、`min_pad_dist`（焊盘边缘距 ≥ min）、`align_x` / `align_y`（pads 的 x 或 y 跨度 ≤ tol） | eval / opt 硬约束 |
 
-- `a`/`b`、`pads` 写法：`位号.焊盘号`，按最后一个 `.` 切；焊盘号可能是 `"1"` 或 `"A"`。
-- **阈值从 easyeda-agent 的规则/源码读**，别拍脑袋。已确认例子（1.27.0 `pcb_check_dfm2.go`）：decap-too-far 阈值 `pcbDecapMaxMil=100` mil，只统计两脚、一脚 GND、一脚全局电源轨的电容（位号 `^C\d`），IC 只认 `^U\d`，算焊盘中心距。旧版若只对"电容最近的 IC 脚"判定，约束要对着你要保的那只脚写；规则变了重新核对。
+说明：
 
-## 指标口径（报告里注明）
+- `a` / `b` / `pads` 使用 `位号.焊盘号`，按最后一个 `.` 切分；焊盘号可能是 `"1"` 或 `"A"`。
+- 阈值从 easyeda-agent 的规则或源码确认，并记录来源。已确认例子（1.27.0 `pcb_check_dfm2.go`）：decap-too-far 阈值 `pcbDecapMaxMil=100` mil，只统计两脚、一脚 GND、一脚全局电源轨的电容（位号 `^C\d`），IC 只认 `^U\d`，计算焊盘中心距。旧版若只对“电容最近的 IC 脚”判定，约束要对着要保留的那只脚写；规则变化后重新核对。
+- 工具调用时省略 `constraints`，如果工作区有 `pcb/sandbox/constraints.json` 会自动使用；其他路径显式传入。
 
-- **飞线**：每网络（除 exclude）焊盘中心做 MST（Prim，起于第一焊盘）。
-- **crossings**：来自**不同网络**的飞线对、两线段**严格相交**（端点接触/共线不算）的个数。
+## 指标口径
+
+报告里需要注明口径。
+
+- **飞线**：每网络（除 exclude）焊盘中心做 MST（Prim，从第一焊盘开始）。
+- **crossings**：来自不同网络的飞线对中，两线段严格相交（端点接触和共线不算）的个数。
 - **ratsnest_mil**：飞线总长。
-- **bbox_overlaps**：两器件 bbox 正面积相交的对。
-- **min_pad_gap_mil**：异器件焊盘多边形最小距离（只粗筛 500 mil 内）。
+- **bbox_overlaps**：两器件 bbox 正面积相交的对数。
+- **min_pad_gap_mil**：异器件焊盘多边形的最小距离（只在 500 mil 内粗筛）。
 - **legal**：约束违规条数为 0。
-- **官方 layout-lint 的 crossingCount/ratsnestLenMil 与此口径不同**（含不含电源网、MST 规则、边界判定），数字不会相等；两者都写进报告。
+- **官方 `layout-lint` 的 `crossingCount` / `ratsnestLenMil` 与此口径不同**（是否包含电源网、MST 规则、边界判定不同），数字不会相等；两者都写进报告。
 
 ## opt 目标与用法
 
-`score = ratsnest_mil + cross_weight × crossings + 1e6 × 违规条数`（`opt` 的 `cross_weight`，默认 200）
+`score = ratsnest_mil + cross_weight × crossings + 1e6 × 违规条数`（`cross_weight` 默认 200）
 
-- 动作：平移（`grid` 的 1/2/4/8 倍随机步长）、旋转（`rotations` 允许值）、同网对齐（把某焊盘与同网另一焊盘 x 或 y 对齐）。
-- 退火：`T0=3000`, `T1=5`, `iters=8000`, `time_limit=180`, `seed_rng=1`；换 `seed_rng` 可重复跑几次比谁好。
-- **它是局部细化**：直接对现状跑可能把整板挪成奇怪的"最优"。应先由 DSH 按脚列对齐原则手排 `seed.json`，再 `action="opt", seed="..."` 微调；跑完检查 `data.changed` 是否合理，不合适就减 `iters`/锁 `rotations` 只允许平移/加 `fixed`。
-- 基线本身违规（有 bbox 重叠等）时，1e6 惩罚会先修违规；修完 legal 后继续优化指标。
-- 输出 `out` 指定的 `best.json`（全器件 `[x,y,rot]`）与返回体 `data`（start/best/changed_count/changed）。
+- 动作：平移（`grid` 的 1/2/4/8 倍随机步长）、旋转（`rotations` 允许值）、同网对齐（把某焊盘与同网另一焊盘的 x 或 y 对齐）。
+- 退火：`T0=3000`、`T1=5`、`iters=8000`、`time_limit=180`、`seed_rng=1`；换 `seed_rng` 可重复运行比较结果。
+- **它是局部细化**：直接从现状运行可能把整板平移到不合理的整体位置。应先按脚列对齐原则手排 `seed.json`，再用 `action="opt", seed="..."` 微调；运行后检查 `data.changed` 是否合理，不合适就减小 `iters`、限制 `rotations` 只允许平移，或增加 `fixed`。
+- 基线本身有违规（例如 bbox 重叠）时，1e6 惩罚会先修违规；达到 legal 后继续优化指标。
+- 输出 `out` 指定的 `best.json`（全器件 `[x,y,rot]`），省略时默认 `pcb/sandbox/best.json`；返回体 `data` 包含 `start / best / changed_count / changed`。
 
-## 工具返回约定（DSH）
+## 工具返回约定
 
-- 返回体：`{ok, action, exit_code, summary, data, ...}`；`ok=false` 且 `exit_code=1` 是领域结果（约束不合法 / verify 不一致）或 compare 未出图，`data` 仍有效；`exit_code=2` 时 `error={code,message,hint}` 是参数/数据错误。
-- `eval` 的 stdout 全量 JSON 在 `data`；也可以给 `json` 参数另存文件；给 `png` 时 Environment 有 matplotlib 就回传单张图附件，否则 `pngNote` 说明。
-- `compare` 的 `data = {ok, png, left, right, delta}`：`left` 是基线（现状或 `base_place`）、`right` 是候选 `place`；`delta.crossings / delta.ratsnest_mil` 为「候选 − 基线」；`png` 给了且环境有 matplotlib 就回传并排对比图附件（两子图共用同一坐标范围与比例尺，图例：器件 bbox/焊盘/MST 飞线/红叉交叉）。
-- `action="describe"` 给出机器可读的能力清单与输入格式。
+- 返回体：`{ok, action, exit_code, summary, data, next, ...}`。`next` 是下一步动作提示。
+- `ok=false` 且 `exit_code=1` 是业务结果：约束不合法、`opt` 未得到合法解、`verify` 不一致，或 `compare` 指定了 `png` 但出图失败；此时 `data` 仍有效。
+- `exit_code=2` 时 `error={code, message, hint}` 表示参数或数据错误。
+- `eval` 的完整 JSON 在 `data`；可以用 `json` 参数另存文件。指定 `png` 且环境有 matplotlib 时回传单张图，否则由 `pngNote` 说明。
+- `compare` 的 `data = {ok, png, left, right, delta}`：`left` 是基线（现状或 `base_place`），`right` 是候选 `place`；`delta.crossings` / `delta.ratsnest_mil` 是“候选 − 基线”。指定 `png` 且环境有 matplotlib 时回传并排图（共用坐标范围和比例尺，图例包含器件 bbox、焊盘、MST 飞线、红叉交叉）；`png` 省略时默认写 `pcb/sandbox/compare.png`。CLI 直接调用且不传 `--png` 时只返回指标。
+- `action="describe"` 返回机器可读的能力清单、输入格式和默认值。
