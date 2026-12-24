@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pcb-layout-sandbox"
-version = "0.1.0"
+version = "0.3.0"
 description = "Read-only geometric sandbox for PCB component placement: airwire crossings, ratsnest length, hard constraints, constrained local search, apply-plan and verify."
 requires-python = ">=3.9"
 dependencies = []

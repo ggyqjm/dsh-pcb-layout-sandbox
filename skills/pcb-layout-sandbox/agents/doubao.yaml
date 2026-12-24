@@ -1,6 +1,6 @@
 interface:
   display_name: "PCB布局沙盘"
-  short_description: "改器件位置前先用 pcb_layout_sandbox 推演约束与飞线指标，再落位到 PCB"
-  default_prompt: "使用 $pcb-layout-sandbox 先做布局沙盘推演，选合法且更优的器件排布，再落位到 PCB"
+  short_description: "改器件位置前，用 pcb_layout_sandbox 评估布局和约束，再落位到 PCB"
+  default_prompt: "使用 $pcb-layout-sandbox 评估候选布局和约束，确认方案后再落位到 PCB"
 policy:
   allow_implicit_invocation: true
