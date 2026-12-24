@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """pcb-sandbox CLI：probe / extract / eval / compare / check / opt / plan / verify / describe
 
-退出码：0 成功且合法/一致；1 约束违规、verify 不一致或指定 --png 时渲染失败；2 数据/用法错误（结构化错误 JSON 打到 stderr）。
+退出码：0 成功且合法/一致（compare 出图失败但指标完整时仍为 0）；1 约束违规、verify 不一致或 opt 结果不合法；2 数据/用法错误（结构化错误 JSON 打到 stderr）。
 所有子命令只读输入文件；只写 --out/--json/--png 指定的输出文件。
 """
 import argparse
@@ -116,13 +116,15 @@ def cmd_compare_cli(args):
                    "outline": outline, "title": _panel_title(label, m)}
                   for label, placed, m, edges in sides]
         r = render_compare(panels, outline, args.png, args.title)
-        ok = bool(r.get("ok"))
+        png_ok = bool(r.get("ok"))
     else:
-        r, ok = {"ok": True}, True
+        r, png_ok = {"ok": True}, True
     left_m, right_m = sides[0][2], sides[1][2]
     data = {
-        "ok": ok,
-        "png": args.png if args.png and ok else None,
+        # 指标计算成功后 ok 保持 true；出图失败只影响 png_ok/note，不吞掉两侧指标。
+        "ok": True,
+        "png": args.png if args.png and png_ok else None,
+        "png_ok": png_ok if args.png else None,
         "left": _panel_brief(left_m),
         "right": _panel_brief(right_m),
         "delta": {
@@ -134,17 +136,17 @@ def cmd_compare_cli(args):
     }
     if not args.png:
         data["note"] = "未传 --png，仅返回指标"
-    elif not ok:
+    elif not png_ok:
         data["note"] = r.get("reason")
     if args.json:
         jdump(data, args.json)
     if args.png:
-        if ok:
+        if png_ok:
             print("saved %s" % args.png, file=sys.stderr)
         else:
             print("[warn] %s" % r.get("reason"), file=sys.stderr)
     print(json.dumps(data, ensure_ascii=False, indent=1))
-    return 0 if ok else 1
+    return 0
 
 
 def cmd_check_cli(args):
@@ -257,17 +259,17 @@ def cmd_describe(_args):
         "commands": {
             "probe": "打印 dump 结构（顶层键、器件样例、焊盘样例、outline 猜测）",
             "extract": "raw dump 转 comps.json；--profile 映射字段，--rot-sign 处理旋转方向，--outline 手动指定板框；--out 默认 pcb/sandbox/comps.json",
-            "eval": "算 crossings/ratsnest/bbox_overlaps/min_pad_gap/约束违规；--place 候选、--png 出单张图、--json 存全量、--dist A.1:B.2",
-            "compare": "对比基线（现状或 --base-place）和候选 --place，输出两侧指标与 delta；传 --png 时按同一坐标范围并排渲染",
+            "eval": "算 crossings/ratsnest/bbox_overlaps/min_pad_gap/约束违规；--place 候选、--png 出单张图（matplotlib 优先，Pillow 回退）、--json 存全量、--dist A.1:B.2",
+            "compare": "对比基线（现状或 --base-place）和候选 --place，输出两侧指标与 delta；传 --png 时按同一坐标范围并排渲染，出图失败只置 png_ok=false，不丢指标",
             "check": "只查约束合法性（LEGAL/ILLEGAL）",
-            "opt": "从 seed 或现状做满足约束的模拟退火细化（平移/旋转/同网对齐）；--out 默认 pcb/sandbox/best.json；--iters --time-limit --seed-rng --grid --cross-weight",
+            "opt": "从 seed 或现状做满足约束的模拟退火细化（平移/同网对齐；默认保持当前角度，只有 constraints.rotations 显式列出才会旋转）；--out 默认 pcb/sandbox/best.json；--iters --time-limit --seed-rng --grid --cross-weight",
             "plan": "输出落位清单（des/pid/from/to），只读",
             "verify": "落位回读后，比对 before comps、after comps 和 place 的逐器件位姿及逐焊盘坐标（>0.05 mil 报错）",
             "describe": "返回本说明",
         },
         "exit_codes": {
-            "0": "成功且 legal / verify OK",
-            "1": "约束违规、verify 不一致、opt 结果不合法，或显式指定 --png 时渲染失败",
+            "0": "成功且 legal / verify OK；compare 指标完整但出图失败时也是 0（png_ok=false）",
+            "1": "约束违规、verify 不一致或 opt 结果不合法",
             "2": "数据或用法错误（stderr 为结构化 JSON）",
         },
     }
@@ -286,7 +288,7 @@ def build_parser():
     p = sub.add_parser("extract")
     p.add_argument("--dump", required=True); p.add_argument("--out", default="pcb/sandbox/comps.json")
     p.add_argument("--profile", default=None, help="字段映射 profile JSON（见 profiles/easyeda.json）")
-    p.add_argument("--outline", default=None, help="minX,minY,maxX,maxY")
+    p.add_argument("--outline", default=None, help="minX,minY,maxX,maxY（值以负号开头时也可写成 --outline=-5,-5,...）")
     p.add_argument("--rot-sign", type=int, default=0, choices=[-1, 0, 1], help="0=用 profile/默认1")
     p.set_defaults(fn=cmd_extract_cli)
 
@@ -334,9 +336,22 @@ def build_parser():
     return ap
 
 
+def _normalize_argv(argv):
+    """允许 `--outline -5,-5,...` 这种以负号开头的值；argparse 默认会把它当成选项。"""
+    out, i = [], 0
+    while i < len(argv):
+        if argv[i] == "--outline" and i + 1 < len(argv) and str(argv[i + 1]).startswith("-"):
+            out.append("--outline=" + str(argv[i + 1]))
+            i += 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
+
+
 def main(argv=None):
     ap = build_parser()
-    args = ap.parse_args(argv)
+    args = ap.parse_args(_normalize_argv(list(sys.argv[1:] if argv is None else argv)))
     try:
         return int(args.fn(args) or 0)
     except SandboxError as exc:

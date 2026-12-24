@@ -13,6 +13,8 @@
  "py": ["y", "py", "absY", "cy", "centerY", "yMil"],
  "w": ["w", "width", "padWidth", "sizeX", "dx"],
  "h": ["h", "height", "padHeight", "sizeY", "dy"],
- "outline": ["outline", "boardOutline", "board", "boardInfo"],
+ "shape": ["shape", "padShape"],
+ "wh_are_rotated_bbox": true,
+ "outline": ["outline", "boardOutline", "board", "boardInfo", "boardBox"],
  "rot_sign": 1
 }

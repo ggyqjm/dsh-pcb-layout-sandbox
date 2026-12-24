@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.4.0（2026-12-24）
+
+- 修复真实 easyeda-agent dump 的旋转焊盘尺寸：优先从焊盘 `shape`（`["RECT", 局部宽, 局部高, ...]`）读取未旋转 `w/h`；没有 `shape` 时默认 `wh_are_rotated_bbox=true` 对调 `rot=90/270` 的 AABB 宽高；`extract` 增加 `pad_size_source` 统计。
+- 修复板框识别：`outline` 支持 `{"bbox": {...}}`、`{"points": [[x,y],...]}` polygon、点字典和四数 bbox；`--outline` 以负号开头（如 `-5,-5,...`）不再被 argparse 当选项，tool 与 CLI 都可用。
+- 约束自动查找扩展到 `pcb/sandbox/constraints.json`、`sandbox/constraints.json`、`constraints.json`，`workspace` 传工程根、`pcb` 或 `pcb/sandbox` 都能命中，`opt` 不再被迫手传约束路径。
+- PNG 渲染在 matplotlib 缺失时自动用 Pillow 回退（DSH 自带 Python 带 Pillow）；`compare` 出图失败改为 `ok=true`、`png_ok=false`、`note` 说明，不再把两侧指标判成失败。
+- `opt` 默认只保持各器件当前角度，只有 `constraints.rotations` 显式列出才旋转；`fixed` 为空时在 `data.warnings` 提醒不要裸跑落板。
+- 新增通用约束模板 `examples/constraints.template.json`，并明确 `stopwatch_constraints.json` 和排布手册里的具体位号/坐标只属于秒表板。
+- 新增真实 dump 适配测试：Python 11 项、DSH mock 契约 24 项。
+
 ## 0.3.0（2026-12-24）
 
 - 减少工具调用参数：`extract` 省略 `out` 默认写 `pcb/sandbox/comps.json`；`opt` 省略 `out` 默认写 `pcb/sandbox/best.json`；`compare` 省略 `png` 默认写 `pcb/sandbox/compare.png`；`eval / compare / check / opt / plan` 省略 `constraints` 且工作区存在 `pcb/sandbox/constraints.json` 时自动读取。

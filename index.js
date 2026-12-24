@@ -5,8 +5,8 @@
  * 在动任何器件坐标/角度之前，先用随包 Python 引擎算出焊盘位置、飞线交叉、
  * ratsnest、bbox 重叠与硬约束违规，选出合法且更优的排布再交给 EDA 插件落位。
  *
- * 引擎纯标准库随仓库分发，无需 pip 安装；PNG 渲染需运行环境带 matplotlib，
- * 缺失时 eval 照常返回 JSON，只提示未出图。
+ * 引擎纯标准库随仓库分发，无需 pip 安装；PNG 渲染优先用 matplotlib，
+ * 没有 matplotlib 时用 Pillow 回退；两者都没有时 eval/compare 仍返回 JSON 指标。
  *
  * @module dsh-pcb-layout-sandbox
  */
@@ -93,7 +93,19 @@ const DEFAULTS = {
   opt: { out: 'pcb/sandbox/best.json' },
 }
 
-const AUTO_CONSTRAINTS = 'pcb/sandbox/constraints.json'
+const AUTO_CONSTRAINTS = [
+  'pcb/sandbox/constraints.json',
+  'sandbox/constraints.json',
+  'constraints.json',
+]
+
+function findAutoConstraints(workspace) {
+  for (const rel of AUTO_CONSTRAINTS) {
+    const candidate = resolve(workspace, rel)
+    if (existsSync(candidate)) return candidate
+  }
+  return null
+}
 
 const FLAG_MAP = {
   probe: [['dump', '--dump', 'path']],
@@ -178,8 +190,8 @@ function prepareArgs(rawArgs, workspace, tempFiles) {
   input.action = action
 
   if (['eval', 'compare', 'check', 'opt', 'plan'].includes(action) && isMissing(input.constraints)) {
-    const guessed = resolve(workspace, AUTO_CONSTRAINTS)
-    if (existsSync(guessed)) input.constraints = guessed
+    const guessed = findAutoConstraints(workspace)
+    if (guessed) input.constraints = guessed
   }
   for (const [key, value] of Object.entries(DEFAULTS[action] ?? {})) {
     if (isMissing(input[key])) input[key] = value
@@ -220,7 +232,8 @@ function buildCliArgs(args, workspace) {
         return { action, error: { code: 'E_ARGS', message: `${key} 必须是数字，收到：${value}`, hint: '检查参数类型' } }
       }
       cli.push(flag, String(num))
-    } else cli.push(flag, String(value))
+    } else if (flag === '--outline') cli.push(`--outline=${String(value)}`)
+    else cli.push(flag, String(value))
   }
   if (action === 'eval' && !isMissing(args.dist)) {
     const list = Array.isArray(args.dist) ? args.dist : String(args.dist).split(',')
@@ -273,14 +286,15 @@ function summarize(action, ok, data, text, error) {
       return `compare：基线 ${l.legal ? 'legal' : 'illegal'}(${l.crossings} 交叉/${fmt(l.ratsnest_mil)} mil) → ` +
         `候选 ${r.legal ? 'legal' : 'illegal'}(${r.crossings} 交叉/${fmt(r.ratsnest_mil)} mil)，` +
         `Δ交叉=${deltaCross}  Δ线长=${deltaLen}` +
-        (data.ok ? `；对比图=${data.png}` : `；未出图：${data.note || 'matplotlib 不可用'}`)
+        (data.png ? `；对比图=${data.png}` : (data.png_ok === false ? `；未出图：${data.note || '渲染不可用'}` : ''))
     }
     case 'check':
       return text || (data.legal ? 'LEGAL' : 'ILLEGAL')
     case 'opt':
       return `opt：start ${data.start?.legal ? 'legal' : 'illegal'}(${data.start?.crossings} 交叉/${fmt(data.start?.ratsnest_mil)} mil) → ` +
         `best ${data.best?.legal ? 'legal' : 'illegal'}(${data.best?.crossings} 交叉/${fmt(data.best?.ratsnest_mil)} mil)，改 ${data.changed_count ?? 0} 件，` +
-        `迭代 ${data.iters_done ?? '?'}（${fmt(data.elapsed_s ?? 0, 2)} s）`
+        `迭代 ${data.iters_done ?? '?'}（${fmt(data.elapsed_s ?? 0, 2)} s）` +
+        (Array.isArray(data.warnings) && data.warnings.length ? `；注意：${data.warnings.join('；')}` : '')
     case 'plan':
       return `plan：legal=${data.legal}  crossings=${data.crossings}  ratsnest=${fmt(data.ratsnest_mil)} mil  改 ${(data.changes || []).length} 件` +
         ((data.constraint_violations || []).length ? `；违规 ${data.constraint_violations.length} 条` : '')
@@ -364,14 +378,14 @@ function registerTools(ctx) {
       place: { type: 'string', description: 'action=eval/compare/check/plan/verify：候选摆放，可传文件路径或对象 {"R2":[x,y,rot],...}；只写要动的器件' },
       place_data: { type: 'json', description: '候选摆放对象（place 的别名，兼容旧调用）' },
       base_place: { type: 'string', description: 'action=compare：基线摆放，路径或对象；缺省用 comps 当前摆放' },
-      constraints: { type: 'string', description: 'action=eval/compare/check/opt/plan：约束 JSON 路径；省略且存在 pcb/sandbox/constraints.json 时会自动使用' },
+      constraints: { type: 'string', description: 'action=eval/compare/check/opt/plan：约束 JSON 路径；省略时依次在工作区找 pcb/sandbox/constraints.json、sandbox/constraints.json、constraints.json' },
       profile: { type: 'string', description: 'action=extract：字段映射 JSON；缺省用随包 profiles/easyeda.json' },
-      outline: { type: 'string', description: 'action=extract：手动指定板框 "minX,minY,maxX,maxY"（mil）' },
+      outline: { type: 'string', description: 'action=extract：手动指定板框 "minX,minY,maxX,maxY"（mil）；默认已能从 easyeda dump 的 outline.bbox/points 自动识别' },
       rot_sign: { type: 'number', enum: [-1, 1], description: 'action=extract：旋转方向符号，默认 1；往返自检失败时试 -1' },
       exclude: { type: 'string', description: 'action=eval/compare：统计飞线时排除的网络，逗号分隔；缺省用约束里的 exclude_nets，再缺省 GND,VCC5' },
       dist: { type: 'json', description: 'action=eval：焊盘中心距查询，字符串数组，如 ["C5.1:U1.31","C6.1:U1.40"]' },
       json: { type: 'string', description: 'action=eval/compare：另存评估或对比结果的 JSON 路径' },
-      png: { type: 'string', description: 'action=eval/compare：PNG 路径。compare 省略时用 pcb/sandbox/compare.png；eval 省略则不出图。出图需要 matplotlib' },
+      png: { type: 'string', description: 'action=eval/compare：PNG 路径。compare 省略时用 pcb/sandbox/compare.png；eval 省略则不出图。优先 matplotlib，缺失时用 Pillow 回退' },
       title: { type: 'string', description: 'action=eval/compare：PNG 标题；compare 时是整张图的总标题' },
       left_label: { type: 'string', description: 'action=compare：左侧基线子图标签，缺省 CURRENT' },
       right_label: { type: 'string', description: 'action=compare：右侧候选子图标签，缺省 CANDIDATE' },
@@ -468,7 +482,7 @@ function registerTools(ctx) {
           } else {
             payload.pngNote = (data && (data.note || data.pngNote)) ||
               stderr.split(/\r?\n/).find((line) => line.includes('matplotlib') || line.includes('warn')) ||
-              'PNG 未生成：运行环境可能缺少 matplotlib，指标仍然有效。可把 DSH_PCB_SANDBOX_PYTHON 指向带 matplotlib 的 Python。'
+              'PNG 未生成：运行环境可能同时缺少 matplotlib 和 Pillow，指标仍然有效。可把 DSH_PCB_SANDBOX_PYTHON 指向带 matplotlib 或 Pillow 的 Python。'
           }
         }
         return payload

@@ -6,7 +6,7 @@ import random
 import time
 
 from .evaluate import evaluate, get_pad_idx
-from .model import DEFAULT_EXCLUDE, DEFAULT_ROTS, place_all
+from .model import DEFAULT_EXCLUDE, place_all
 from .geometry import norm_rot
 
 
@@ -29,7 +29,7 @@ def optimize(comps, seed_pl, cons, iters=8000, time_limit=180, seed_rng=1, grid=
             if d in base_pl:
                 base_pl[d] = [float(v[0]), float(v[1]), norm_rot(v[2])]
     cur = {d: list(base_pl[d]) for d in des_all}
-    rots = {c["des"]: [norm_rot(r) for r in rot_map.get(c["des"], DEFAULT_ROTS)] for c in comps["comps"]}
+    rots = {c["des"]: [norm_rot(r) for r in rot_map.get(c["des"], [c["rot"]])] for c in comps["comps"]}
     if not movables:
         raise ValueError("没有可移动器件（fixed 包含了全部）")
 
@@ -116,5 +116,7 @@ def optimize(comps, seed_pl, cons, iters=8000, time_limit=180, seed_rng=1, grid=
         "violations": m_best["constraint_violations"],
         "changed_count": len(changed),
         "changed": {d: {"from": base_pl[d], "to": out_pl[d]} for d in sorted(changed)},
+        "movables": movables,
+        "warnings": [] if fixed else ["constraints.fixed 为空：opt 会移动所有器件；落板前请先锁死主干芯片、晶振、接插件等关键器件"],
     }
     return out_pl, info

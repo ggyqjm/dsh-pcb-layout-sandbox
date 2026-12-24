@@ -1,6 +1,6 @@
 {
   "name": "dsh-pcb-layout-sandbox",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "DSH PCB 布局几何沙盘：改器件位置或角度前，先离线评估焊盘坐标、飞线交叉、线长、间距和约束，再交给 EDA 工具落位。包含 1 个工具、1 个随包技能和纯 Python 标准库引擎。",
   "type": "module",
   "main": "index.js",

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PNG 渲染（可选依赖 matplotlib；没装则跳过不报错）。
+"""PNG 渲染（matplotlib 优先；缺失时用 Pillow 标准回退，纯标准库环境仍可跑指标）。
 
 视觉语言与几何沙盘参考图一致：
 - 黑框 = 板框；浅蓝框 = 器件 bbox（焊盘并集）；灰块 = 焊盘；
@@ -8,6 +8,8 @@
 
 `render()` 出单张现状或规划图；`render_compare()` 把两个方案按同一坐标范围并排出对比图。
 """
+import os
+
 from .geometry import poly_bbox
 
 C_BOARD = "black"
@@ -31,6 +33,14 @@ def _import_mpl():
         return plt, MPoly, Rectangle, Patch, Line2D
     except Exception as exc:  # pragma: no cover
         raise RuntimeError("matplotlib 不可用: %s" % exc)
+
+
+def _import_pil():
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        return Image, ImageDraw, ImageFont
+    except Exception as exc:  # pragma: no cover
+        raise RuntimeError("matplotlib 与 Pillow 均不可用: %s" % exc)
 
 
 def _bounds(panels):
@@ -91,16 +101,159 @@ def _draw_panel(ax, panel, MPoly, Rectangle, limits):
 
 
 def _save(fig, png_path):
+    parent = os.path.dirname(os.path.abspath(png_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     fig.savefig(png_path, bbox_inches="tight")
 
 
+# ---------------- Pillow 回退渲染 ----------------
+def _pil_font(ImageFont, size):
+    candidates = [
+        os.environ.get("DSH_PCB_SANDBOX_FONT", ""),
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+    ]
+    for path in candidates:
+        if path and os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:  # Pillow < 10
+        return ImageFont.load_default()
+
+
+def _pil_limits(panels):
+    limits = _bounds(panels)
+    if limits:
+        return limits
+    return 0.0, 1.0, 0.0, 1.0
+
+
+def _pil_draw_panel(draw, panel, box, limits, fonts):
+    ImageDraw, font_label = fonts
+    x0, y0, x1, y1 = box
+    xmin, xmax, ymin, ymax = limits
+    w, h = max(x1 - x0, 1), max(y1 - y0, 1)
+    scale = min(w / max(xmax - xmin, 1e-9), h / max(ymax - ymin, 1e-9))
+    ox = (x0 + x1) / 2.0 - (xmin + xmax) / 2.0 * scale
+    oy = (y0 + y1) / 2.0 + (ymin + ymax) / 2.0 * scale
+
+    def px(pt):
+        return (ox + pt[0] * scale, oy - pt[1] * scale)
+
+    outline = panel.get("outline")
+    for c in panel.get("placed", []):
+        pts = [pt for p in c.get("pads", []) for pt in p.get("poly", [])]
+        if not pts:
+            continue
+        bx0, by0, bx1, by1 = poly_bbox(pts)
+        tl, br = px((bx0, by1)), px((bx1, by0))
+        draw.rectangle([tl, br], fill=C_COMP_FC, outline=C_COMP_EC)
+        for p in c.get("pads", []):
+            poly = [px(pt) for pt in p.get("poly", [])]
+            if len(poly) >= 3:
+                draw.polygon(poly, fill=C_PAD_FC, outline=C_PAD_EC)
+        cx, cy = px(((bx0 + bx1) / 2.0, (by0 + by1) / 2.0))
+        if font_label is not None:
+            draw.text((cx, cy), str(c.get("des", "")), fill="#111111", font=font_label, anchor="mm")
+    for e in panel.get("edges", []):
+        draw.line([px(e["a"]), px(e["b"])], fill=C_RAT, width=1)
+    for x in panel.get("crossings", panel.get("crossing", [])):
+        cx, cy = px((x["x"], x["y"]))
+        r = 5
+        draw.line([(cx - r, cy - r), (cx + r, cy + r)], fill=C_X, width=2)
+        draw.line([(cx - r, cy + r), (cx + r, cy - r)], fill=C_X, width=2)
+    if outline:
+        tl, br = px((outline["minX"], outline["maxY"])), px((outline["maxX"], outline["minY"]))
+        draw.rectangle([tl, br], outline=C_BOARD, width=2)
+
+
+def _pil_legend(draw, ImageDraw, W, H, font):
+    y = H - 42
+    items = [
+        (C_COMP_FC, C_COMP_EC, "component bbox"),
+        (C_PAD_FC, C_PAD_EC, "pad"),
+        (C_RAT, None, "ratsnest (MST)"),
+        (C_X, None, "crossing"),
+    ]
+    x = 40
+    for fill, edge, label in items:
+        if edge is not None:
+            draw.rectangle([x, y - 7, x + 16, y + 7], fill=fill, outline=edge)
+        elif fill == C_RAT:
+            draw.line([(x, y), (x + 18, y)], fill=fill, width=2)
+        else:
+            draw.line([(x + 2, y - 6), (x + 12, y + 6)], fill=fill, width=2)
+            draw.line([(x + 2, y + 6), (x + 12, y - 6)], fill=fill, width=2)
+        draw.text((x + 24, y), label, fill="#111111", font=font, anchor="lm")
+        x += 24 + max(120, int(draw.textlength(label, font=font)) + 45)
+
+
+def _render_pil_single(panel, png_path, title):
+    Image, ImageDraw, ImageFont = _import_pil()
+    W, H = 1700, 1250
+    img = Image.new("RGB", (W, H), "white")
+    draw = ImageDraw.Draw(img)
+    font_title = _pil_font(ImageFont, 22)
+    font_panel = _pil_font(ImageFont, 17)
+    font_label = _pil_font(ImageFont, 11)
+    font_legend = _pil_font(ImageFont, 14)
+    limits = _pil_limits([panel])
+    draw.text((W // 2, 24), str(title or panel.get("title", "")), fill="#111111", font=font_title, anchor="mm")
+    _pil_draw_panel(draw, panel, (45, 60, W - 45, H - 85), limits, (ImageDraw, font_label))
+    _pil_legend(draw, ImageDraw, W, H, font_legend)
+    parent = os.path.dirname(os.path.abspath(png_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    img.save(png_path, format="PNG")
+    return {"ok": True, "path": png_path, "renderer": "pillow"}
+
+
+def _render_pil_compare(panels, outline, png_path, title):
+    Image, ImageDraw, ImageFont = _import_pil()
+    n = len(panels)
+    W, H = max(2200, 1150 * n), 1200
+    img = Image.new("RGB", (W, H), "white")
+    draw = ImageDraw.Draw(img)
+    font_title = _pil_font(ImageFont, 22)
+    font_panel = _pil_font(ImageFont, 17)
+    font_label = _pil_font(ImageFont, 11)
+    font_legend = _pil_font(ImageFont, 14)
+    limits = _pil_limits(panels)
+    if title:
+        draw.text((W // 2, 24), str(title), fill="#111111", font=font_title, anchor="mm")
+    pad = 30
+    panel_w = (W - pad * (n + 1)) / max(n, 1)
+    for i, panel in enumerate(panels):
+        x0 = pad + i * (panel_w + pad)
+        x1 = x0 + panel_w
+        draw.text(((x0 + x1) / 2, 56), str(panel.get("title", "")), fill="#111111", font=font_panel, anchor="mm")
+        _pil_draw_panel(draw, panel, (x0 + 20, 82, x1 - 20, H - 85), limits, (ImageDraw, font_label))
+    _pil_legend(draw, ImageDraw, W, H, font_legend)
+    parent = os.path.dirname(os.path.abspath(png_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    img.save(png_path, format="PNG")
+    return {"ok": True, "path": png_path, "renderer": "pillow", "panels": n}
+
+
 def render(placed, edges, crossing, outline, png_path, title):
-    """单张图：现状或某个候选排布。"""
+    """单张图：现状或某个候选排布。matplotlib 不可用时自动用 Pillow。"""
+    panel = {"placed": placed, "edges": edges, "crossings": crossing, "outline": outline, "title": title}
     try:
         plt, MPoly, Rectangle, Patch, Line2D = _import_mpl()
     except RuntimeError as exc:  # pragma: no cover
-        return {"ok": False, "reason": str(exc)}
-    panel = {"placed": placed, "edges": edges, "crossings": crossing, "outline": outline, "title": title}
+        try:
+            return _render_pil_single(panel, png_path, title)
+        except RuntimeError as exc2:
+            return {"ok": False, "reason": "%s；%s" % (exc, exc2)}
     limits = _bounds([panel])
     fig, ax = plt.subplots(figsize=(17, 13), dpi=110)
     _draw_panel(ax, panel, MPoly, Rectangle, limits)
@@ -109,7 +262,7 @@ def render(placed, edges, crossing, outline, png_path, title):
     fig.tight_layout(rect=(0, 0.04, 1, 1))
     _save(fig, png_path)
     plt.close(fig)
-    return {"ok": True, "path": png_path}
+    return {"ok": True, "path": png_path, "renderer": "matplotlib"}
 
 
 def render_compare(panels, outline, png_path, title=None):
@@ -119,14 +272,17 @@ def render_compare(panels, outline, png_path, title=None):
     """
     if not panels:
         return {"ok": False, "reason": "compare 至少需要一个面板"}
-    try:
-        plt, MPoly, Rectangle, Patch, Line2D = _import_mpl()
-    except RuntimeError as exc:  # pragma: no cover
-        return {"ok": False, "reason": str(exc)}
     for panel in panels:
         panel.setdefault("outline", outline)
         panel.setdefault("edges", [])
         panel.setdefault("crossings", panel.get("crossing", []))
+    try:
+        plt, MPoly, Rectangle, Patch, Line2D = _import_mpl()
+    except RuntimeError as exc:  # pragma: no cover
+        try:
+            return _render_pil_compare(panels, outline, png_path, title)
+        except RuntimeError as exc2:
+            return {"ok": False, "reason": "%s；%s" % (exc, exc2)}
     limits = _bounds(panels)
     n = len(panels)
     fig, axes = plt.subplots(1, n, figsize=(12 * n, 11), dpi=110, squeeze=False, sharex=True, sharey=True)
@@ -139,4 +295,4 @@ def render_compare(panels, outline, png_path, title=None):
     fig.tight_layout(rect=(0, 0.04, 1, 0.94 if title else 0.98))
     _save(fig, png_path)
     plt.close(fig)
-    return {"ok": True, "path": png_path, "panels": n}
+    return {"ok": True, "path": png_path, "renderer": "matplotlib", "panels": n}

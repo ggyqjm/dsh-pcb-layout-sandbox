@@ -1,5 +1,5 @@
 {
- "_comment": "数字秒表板（STC89C52RC 版）示例约束：fixed 名单按 2026-12-24 重排口径；换项目/口径请改",
+ "_comment": "数字秒表板（STC89C52RC 版）专用示例，不是通用模板；换板请复制 constraints.template.json 并按新板位号重写。fixed 名单按 2026-12-24 重排口径",
  "exclude_nets": ["GND", "VCC5"],
  "fixed": ["USB1", "H1", "LED1", "D3", "F1", "C4", "R18"],
  "board_margin": 10,

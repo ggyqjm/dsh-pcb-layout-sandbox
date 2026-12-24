@@ -20,9 +20,9 @@ description: "修改 PCB 器件位置或角度前，用 pcb_layout_sandbox 离�
 | `probe` | `dump` | `workspace` | 查看 dump 顶层键、器件和焊盘字段样例、outline 猜测 |
 | `extract` | `dump` | `out`, `profile`, `outline`, `rot_sign` | raw dump 转 `comps.json`，自动往返自检；`out` 默认 `pcb/sandbox/comps.json` |
 | `eval` | `comps` | `place`, `constraints`, `exclude`, `dist`, `json`, `png`, `title` | 计算交叉、线长、重叠、最小间距和约束；可存 JSON、出单张图 |
-| `compare` | `comps`, `place` | `base_place`, `constraints`, `exclude`, `json`, `png`, `title`, `left_label`, `right_label` | 基线（现状或 `base_place`）与候选并排对比并返回 `left / right / delta`；`png` 默认 `pcb/sandbox/compare.png` |
+| `compare` | `comps`, `place` | `base_place`, `constraints`, `exclude`, `json`, `png`, `title`, `left_label`, `right_label` | 基线（现状或 `base_place`）与候选并排对比并返回 `left / right / delta`；`png` 默认 `pcb/sandbox/compare.png`；出图失败只把 `png_ok` 置 false，不丢指标 |
 | `check` | `comps` | `constraints`, `place` | 只判约束合法：LEGAL / ILLEGAL |
-| `opt` | `comps` | `constraints`, `out`, `seed`, `iters`, `time_limit`, `seed_rng`, `grid`, `cross_weight`, `T0`, `T1` | 约束内局部退火细化；`out` 默认 `pcb/sandbox/best.json` |
+| `opt` | `comps` | `constraints`, `out`, `seed`, `iters`, `time_limit`, `seed_rng`, `grid`, `cross_weight`, `T0`, `T1` | 约束内局部退火细化（平移/同网对齐；默认保持当前角度，只有 `constraints.rotations` 显式列出才会旋转）；`out` 默认 `pcb/sandbox/best.json` |
 | `plan` | `comps`, `place` | `constraints`, `out` | 输出落位清单 `{des, pid, from, to}`，只读 |
 | `verify` | `before`, `after`, `place` | — | 比对落位前后 comps 与期望摆放；偏差超过 0.05 mil 即失败 |
 
@@ -30,10 +30,10 @@ description: "修改 PCB 器件位置或角度前，用 pcb_layout_sandbox 离�
 
 - 相对路径以 `workspace`（缺省会话工作目录）为基准；输出文件的父目录自动创建。
 - `place` 和 `base_place` 可传 JSON 路径或直接传对象 `{"R2":[x,y,rot],...}`，`place_data` 是兼容别名。只写要动的器件，其余保持原位。
-- `eval` / `compare` / `check` / `opt` / `plan` 省略 `constraints` 时，如果工作区存在 `pcb/sandbox/constraints.json` 会自动使用。
+- `eval` / `compare` / `check` / `opt` / `plan` 省略 `constraints` 时，会依次在工作区查找 `pcb/sandbox/constraints.json`、`sandbox/constraints.json`、`constraints.json` 并自动使用；`workspace` 传工程根、`pcb` 或 `pcb/sandbox` 都能命中。
 - 返回体固定包含 `ok / action / exit_code / summary / data / next`。`next` 是当前动作的下一步提示。
-- 业务不合法（`eval` 约束不合法、`opt` 未得到合法解、`verify` 不一致）时 `ok=false`、`exit_code=1`，但 `data` 仍完整。
-- `eval` / `compare` 指定 `png` 且环境有 matplotlib 时回传图片和 `png` 路径；缺少 matplotlib 时指标照常返回，由 `pngNote` 说明未出图。
+- 业务不合法（`eval` 约束不合法、`opt` 未得到合法解、`verify` 不一致）时 `ok=false`、`exit_code=1`，但 `data` 仍完整。`compare` 指标完成即 `ok=true`；出图失败只标记 `png_ok=false` 并在 `note` 说明。
+- `eval` / `compare` 指定 `png` 时优先用 matplotlib，缺失 matplotlib 自动用 Pillow 回退出图；两者都没有时指标照常返回，由 `pngNote` 说明未出图。
 - 参数错误看 `error.code / message / hint`：`E_ARGS` 是缺参，`E_SCHEMA_*` / `E_ROUNDTRIP` 是抽取字段问题，`E_PYTHON` 是找不到解释器。
 
 ## 1. 执行规则
@@ -52,8 +52,8 @@ description: "修改 PCB 器件位置或角度前，用 pcb_layout_sandbox 离�
 | 步 | 动作 | 调用 |
 |---|---|---|
 | 0 | `doc reload` 后取只读基线，记录 tracks / vias / pours 数量 | easyeda-agent `pcb dump --json --include-copper` → `pcb/sandbox/dump_base.json` |
-| 1 | 查看 dump 结构并抽取 `comps.json`；字段对不上时改 profile，见 `references/dump-adapter.md` | `action="probe", dump="pcb/sandbox/dump_base.json"`；`action="extract", dump=...` |
-| 2 | 写 `pcb/sandbox/constraints.json`，见 `references/constraints-and-metrics.md` | 阈值从 easyeda-agent 规则或源码确认，例如 decap ≤ 100 mil；模板见 `examples/stopwatch_constraints.json` |
+| 1 | 查看 dump 结构并抽取 `comps.json`；默认 easyeda profile 已能从 `outline.bbox/points` 和焊盘 `shape` 自动适配，字段对不上时再改 profile，见 `references/dump-adapter.md` | `action="probe", dump="pcb/sandbox/dump_base.json"`；`action="extract", dump=...` |
+| 2 | 写 `pcb/sandbox/constraints.json`，见 `references/constraints-and-metrics.md` | 阈值从 easyeda-agent 规则或源码确认，例如 decap ≤ 100 mil；模板见 `examples/constraints.template.json`，秒表板示例见 `examples/stopwatch_constraints.json` |
 | 3 | 评估基线 | `action="eval", comps="pcb/sandbox/comps.json", json="pcb/sandbox/base.json", png="pcb/sandbox/base.png"` |
 | 4 | 生成候选摆放 `place.json`，按 `references/placement-playbook.md` 手排；需要细化时用 `opt` | `action="opt", comps=..., seed="pcb/sandbox/seed.json"` |
 | 5 | 比较候选，只选 `legal=true`、交叉明显下降、ratsnest 不升、无重叠的方案；给用户看并排图 | `action="eval", comps=..., place="pcb/sandbox/cand_x.json", json="pcb/sandbox/cand_x_result.json", png="pcb/sandbox/cand_x.png"`；`action="compare", comps="pcb/sandbox/comps.json", place="pcb/sandbox/cand_x.json", left_label="CURRENT", right_label="CANDIDATE"` |
@@ -72,8 +72,9 @@ description: "修改 PCB 器件位置或角度前，用 pcb_layout_sandbox 离�
 - 约束字段、指标口径、opt 目标函数和阈值来源：`references/constraints-and-metrics.md`
 - 候选排布方法（脚列对齐、固有置换、分块扫描、通道策略）：`references/placement-playbook.md`
 - dump 字段适配：`references/dump-adapter.md`
-- 示例约束（数字秒表板）：插件根目录 `examples/stopwatch_constraints.json`
-- 默认字段映射模板：插件根目录 `profiles/easyeda.json`
+- 通用约束模板：`examples/constraints.template.json`
+- 秒表板专用示例（位号/坐标只适用于该板）：`examples/stopwatch_constraints.json`
+- 默认字段映射模板：`profiles/easyeda.json`
 
 ## 4. 汇报内容
 

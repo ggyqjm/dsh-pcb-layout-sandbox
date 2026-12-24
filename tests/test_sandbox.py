@@ -8,13 +8,20 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
+from pcb_sandbox import cli as sandbox_cli  # noqa: E402
 from pcb_sandbox.geometry import proper_intersection, rect_gap  # noqa: E402
 from pcb_sandbox.cli import main  # noqa: E402
 from pcb_sandbox.model import extract_from_dump  # noqa: E402
+
+
+def easyeda_profile():
+    with open(os.path.join(HERE, "..", "profiles", "easyeda.json"), encoding="utf-8") as f:
+        return json.load(f)
 
 
 def rpt(x, y, d):
@@ -123,6 +130,54 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("ILLEGAL", out)
 
+    def test_extract_easyeda_shape_and_polygon_outline(self):
+        # 模拟 easyeda dump：outline 是 polygon + bbox dict；rot=90 的 RECT 焊盘
+        # width/height 是旋转后 AABB（34/31.8），局部尺寸在 shape=['RECT',31.8,34,0]。
+        dump = {
+            "outline": {
+                "bbox": {"minX": -5, "minY": -5, "maxX": 3154.6, "maxY": 2367.2},
+                "points": [[0, 0], [3149.6, 0], [3149.6, 2362.2], [0, 2362.2]],
+            },
+            "components": [{
+                "designator": "R10", "x": 100, "y": 200, "rotation": 90,
+                "pads": [{
+                    "padNumber": "2", "net": "P00", "x": 90, "y": 200,
+                    "width": 34, "height": 31.8, "rotation": 90, "shape": ["RECT", 31.8, 34, 0],
+                }],
+            }],
+        }
+        comps, stats = extract_from_dump(dump, profile=easyeda_profile())
+        self.assertEqual(stats["comps"], 1)
+        self.assertEqual(stats["roundtrip_max_err"], 0.0)
+        self.assertEqual(stats["pad_size_source"], {"shape": 1, "fields": 0, "swapped_aabb": 0})
+        self.assertEqual(comps["outline"], {"minX": -5.0, "minY": -5.0, "maxX": 3154.6, "maxY": 2367.2})
+        pad = comps["comps"][0]["pads"][0]
+        self.assertAlmostEqual(pad["w"], 31.8)
+        self.assertAlmostEqual(pad["h"], 34.0)
+
+        # 没有 shape 时，默认 profile 的 wh_are_rotated_bbox 负责对调 90/270 的 AABB 宽高。
+        fallback = json.loads(json.dumps(dump))
+        del fallback["components"][0]["pads"][0]["shape"]
+        comps2, stats2 = extract_from_dump(fallback, profile=easyeda_profile())
+        self.assertEqual(stats2["pad_size_source"]["swapped_aabb"], 1)
+        self.assertAlmostEqual(comps2["comps"][0]["pads"][0]["w"], 31.8)
+        self.assertAlmostEqual(comps2["comps"][0]["pads"][0]["h"], 34.0)
+
+        # 只有 points 的 polygon 也能算出 bbox。
+        only_points = {"outline": {"points": [[-5, -5], [100, -5], [100, 50], [-5, 50]]},
+                       "components": make_dump()["components"]}
+        outline = extract_from_dump(only_points)[0]["outline"]
+        self.assertEqual(outline, {"minX": -5.0, "minY": -5.0, "maxX": 100.0, "maxY": 50.0})
+
+    def test_negative_outline_cli(self):
+        dump = self.write("dump.json", make_dump())
+        rc, out, err = self.run_cli("extract", "--dump", dump, "--out", self.p("comps.json"),
+                                    "--outline", "-5,-5,1100,900")
+        self.assertEqual(rc, 0, err)
+        with open(self.p("comps.json"), encoding="utf-8") as f:
+            comps = json.load(f)
+        self.assertEqual(comps["outline"], {"minX": -5.0, "minY": -5.0, "maxX": 1100.0, "maxY": 900.0})
+
     def test_opt_repair_plan_verify(self):
         self.run_cli("extract", "--dump", self.write("dump.json", make_dump()), "--out", self.p("comps.json"))
         self.write("cons.json", CONS)
@@ -175,17 +230,62 @@ class SandboxTest(unittest.TestCase):
         self.assertTrue(data["right"]["legal"])
         self.assertEqual(data["delta"]["crossings"], 0)
         self.assertEqual(data["delta"]["legal_after"], True)
-        if rc == 0:
+        if os.path.exists(self.p("compare.png")):
+            self.assertEqual(rc, 0, err)
             self.assertTrue(data["ok"])
-            self.assertTrue(os.path.exists(self.p("compare.png")))
+            self.assertTrue(data["png_ok"])
+            self.assertTrue(data["png"])
             self.assertGreater(os.path.getsize(self.p("compare.png")), 5000)
             with open(self.p("cmp.json"), encoding="utf-8") as f:
                 self.assertEqual(json.load(f)["right"]["legal"], True)
         else:
-            # 无 matplotlib 环境：指标照常返回，只提示未出图
-            self.assertEqual(rc, 1, err)
-            self.assertFalse(data["ok"])
-            self.assertIn("matplotlib", data.get("note", ""))
+            # 无 matplotlib 且无 Pillow：指标照常返回，只标记未出图，不把整体 ok 变成 false
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(data["ok"])
+            self.assertFalse(data["png_ok"])
+            self.assertIn("不可用", data.get("note", ""))
+
+    def test_compare_render_failure_keeps_metrics(self):
+        self.run_cli("extract", "--dump", self.write("dump.json", make_dump()), "--out", self.p("comps.json"))
+        self.write("cons.json", CONS)
+        self.write("place.json", {"C5": [115, 470, 0]})
+        with mock.patch.object(sandbox_cli, "render_compare", return_value={"ok": False, "reason": "mock 渲染不可用"}):
+            rc, out, err = self.run_cli("compare", "--comps", self.p("comps.json"), "--place", self.p("place.json"),
+                                        "--constraints", self.p("cons.json"), "--png", self.p("compare.png"))
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["png_ok"])
+        self.assertIsNone(data["png"])
+        self.assertIn("mock 渲染不可用", data["note"])
+        self.assertFalse(data["left"]["legal"])
+        self.assertTrue(data["right"]["legal"])
+        self.assertEqual(data["delta"]["crossings"], 0)
+
+    def test_opt_rotation_defaults_to_current_angle(self):
+        # 未在 constraints.rotations 里列出的器件，opt 默认只保持当前角度，不能擅自转 90/180/270。
+        comps = {
+            "outline": {"minX": 0, "minY": 0, "maxX": 1000, "maxY": 800},
+            "comps": [
+                {"des": "U1", "x": 200, "y": 400, "rot": 0,
+                 "pads": [{"num": "1", "net": "N1", "dx": -50, "dy": 0, "w": 20, "h": 20},
+                          {"num": "2", "net": "N2", "dx": 50, "dy": 0, "w": 20, "h": 20}]},
+                {"des": "R1", "x": 500, "y": 400, "rot": 90,
+                 "pads": [{"num": "1", "net": "N1", "dx": 0, "dy": 0, "w": 20, "h": 10},
+                          {"num": "2", "net": "N3", "dx": 0, "dy": 30, "w": 20, "h": 10}]},
+            ],
+        }
+        self.write("comps.json", comps)
+        cons = {"exclude_nets": ["GND"], "fixed": [], "board_margin": 0, "body_gap": 0}
+        rc, out, err = self.run_cli("opt", "--comps", self.p("comps.json"), "--constraints", self.write("cons.json", cons),
+                                    "--out", self.p("best.json"), "--iters", "300", "--time-limit", "3")
+        self.assertEqual(rc, 0, err)
+        info = json.loads(out)
+        self.assertTrue(info["best"]["legal"])
+        self.assertTrue(info["warnings"])  # fixed 为空时提醒不要裸跑落板
+        with open(self.p("best.json"), encoding="utf-8") as f:
+            best = json.load(f)
+        self.assertEqual(best["R1"][2], 90)
 
     def test_compare_without_png(self):
         self.run_cli("extract", "--dump", self.write("dump.json", make_dump()), "--out", self.p("comps.json"))

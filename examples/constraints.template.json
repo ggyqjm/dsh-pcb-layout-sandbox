@@ -1,0 +1,13 @@
+{
+ "_comment": "通用约束模板：复制为工程工作区的 pcb/sandbox/constraints.json 后按真实位号/规则改写。fixed 至少锁死主芯片、晶振、接插件；只有明确允许才写 rotations。",
+ "exclude_nets": ["GND", "VCC"],
+ "fixed": ["U1", "X1", "J1"],
+ "board_margin": 10,
+ "body_gap": 8,
+ "rotations": {
+  "U1": [0]
+ },
+ "rules": [
+  {"type": "max_pad_dist", "a": "C1.1", "b": "U1.1", "max": 100, "label": "去耦电容到电源脚"}
+ ]
+}

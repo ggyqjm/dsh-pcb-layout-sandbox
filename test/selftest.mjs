@@ -138,7 +138,7 @@ writeFileSync(join(TMP, 'seed_c5.json'), JSON.stringify({ C5: [115, 470, 0] }), 
 
 try {
   const d = await run({ action: 'describe', ...ws })
-  record('describe 自述', d.ok === true && d.data.version === '0.3.0' && Boolean(d.data.commands?.eval), d.summary)
+  record('describe 自述', d.ok === true && d.data.version === '0.4.0' && Boolean(d.data.commands?.eval), d.summary)
 } catch (e) { record('describe 自述', false, e.message) }
 
 try {
@@ -161,6 +161,29 @@ try {
     x.summary)
 } catch (e) { record('extract 默认输出', false, e.message) }
 
+// 真实 easyeda-agent dump 形态：outline 是 bbox+points polygon；rot=90 的 RECT 焊盘 width/height 是旋转后 AABB。
+const easyedaDump = {
+  outline: { bbox: { minX: -5, minY: -5, maxX: 3154.6, maxY: 2367.2 }, points: [[0, 0], [3149.6, 0], [3149.6, 2362.2], [0, 2362.2]] },
+  components: [{ designator: 'R10', x: 100, y: 200, rotation: 90, primitiveId: 'pidR10',
+    pads: [{ padNumber: '2', net: 'P00', x: 90, y: 200, width: 34, height: 31.8, rotation: 90, shape: ['RECT', 31.8, 34, 0] }] }],
+}
+writeFileSync(join(TMP, 'dump_easyeda.json'), JSON.stringify(easyedaDump, null, 1), 'utf8')
+try {
+  const x = await run({ action: 'extract', dump: 'dump_easyeda.json', out: 'comps_easyeda.json', ...ws })
+  const comps = JSON.parse(readFileSync(join(TMP, 'comps_easyeda.json'), 'utf8'))
+  const pad = comps.comps?.[0]?.pads?.[0] ?? {}
+  record('extract easyeda 形态：polygon 板框自动识别，旋转焊盘局部 w/h 不再对调',
+    x.ok === true && x.data.outline?.minX === -5 && x.data.outline?.maxX === 3154.6
+      && x.data.pad_size_source?.shape === 1 && Math.abs(pad.w - 31.8) < 1e-6 && Math.abs(pad.h - 34) < 1e-6,
+    `${x.summary}；outline=${JSON.stringify(x.data?.outline)} pad=${pad.w}x${pad.h}`)
+} catch (e) { record('extract easyeda 形态', false, e.message) }
+
+try {
+  const x = await run({ action: 'extract', dump: 'dump.json', out: 'comps_negative_outline.json', outline: '-5,-5,1200,1000', ...ws })
+  record('extract --outline 负值不再被 argparse 当成选项',
+    x.ok === true && x.data.outline?.minX === -5 && x.data.outline?.maxY === 1000, x.summary)
+} catch (e) { record('extract --outline 负值', false, e.message) }
+
 try {
   const e = await run({ action: 'eval', comps: 'comps.json', constraints: 'constraints.json', json: 'base_result.json', ...ws })
   const legalData = e.data ?? {}
@@ -180,6 +203,22 @@ try {
 } catch (e) { record('eval 自动约束', false, e.message) }
 
 try {
+  const e = await run({ action: 'eval', comps: join(TMP, 'comps.json'), workspace: join(TMP, 'pcb') })
+  record('eval 在 workspace=pcb 时也能自动找到 sandbox/constraints.json',
+    e.ok === false && e.data?.legal === false && e.data?.constraint_violation_count >= 1,
+    e.summary)
+} catch (e) { record('eval 子目录自动约束', false, e.message) }
+
+try {
+  const o = await run({
+    action: 'opt', comps: join(TMP, 'comps.json'), seed: join(TMP, 'seed_c5.json'),
+    out: join(TMP, 'auto_best.json'), workspace: join(TMP, 'pcb', 'sandbox'), iters: 30, time_limit: 5,
+  })
+  record('opt 在 workspace=pcb/sandbox 时自动读取同目录 constraints.json',
+    o.ok === true && o.data.best?.legal === true && existsSync(join(TMP, 'auto_best.json')), o.summary)
+} catch (e) { record('opt 自动约束', false, e.message) }
+
+try {
   const e = await run({ action: 'eval', comps: 'comps.json', place: 'place_c5.json', constraints: 'constraints.json', dist: ['C5.1:U1.1'], png: 'out/legal.png', ...ws })
   const attached = Boolean(e.image) || Boolean(e.pngNote)
   record('eval 合法候选：legal=true、C5.1→U1.1=30 mil、PNG 附件或降级提示',
@@ -190,7 +229,7 @@ try {
 try {
   const c = await run({ action: 'compare', comps: 'comps.json', place: 'place_c5.json', constraints: 'constraints.json', png: 'out/compare.png', left_label: 'CURRENT', right_label: 'CANDIDATE', ...ws })
   const rendered = c.ok === true && c.data?.ok === true && existsSync(join(TMP, 'out/compare.png')) && Boolean(c.image)
-  const degraded = c.exit_code === 1 && c.data?.ok === false && Boolean(c.pngNote)
+  const degraded = c.ok === true && c.exit_code === 0 && c.data?.ok === true && c.data?.png_ok === false && Boolean(c.pngNote)
   record('compare 基线 vs 候选：并排 PNG 回传或降级提示，两侧指标与 delta 完整',
     (rendered || degraded) && c.data?.left?.crossings === 0 && c.data?.left?.legal === false
       && c.data?.right?.legal === true && c.data?.delta?.crossings === 0,
@@ -206,7 +245,7 @@ try {
   const c = await run({ action: 'compare', comps: 'comps.json', place: { C5: [115, 470, 0] }, constraints: 'constraints.json', ...ws })
   const rendered = c.ok === true && c.data?.ok === true
     && existsSync(join(TMP, 'pcb', 'sandbox', 'compare.png')) && Boolean(c.image)
-  const degraded = c.exit_code === 1 && c.data?.ok === false && Boolean(c.pngNote)
+  const degraded = c.ok === true && c.exit_code === 0 && c.data?.ok === true && c.data?.png_ok === false && Boolean(c.pngNote)
   record('compare 直接传 place 对象、省略 png 时用默认对比图路径',
     (rendered || degraded) && c.data?.right?.legal === true,
     `${c.summary}；${rendered ? 'PNG 已内联' : c.pngNote}`)

@@ -24,6 +24,7 @@ ALIASES = {
     "py": ["y", "py", "absy", "cy", "centery", "ymil"],
     "w": ["w", "width", "padwidth", "sizex", "dx"],
     "h": ["h", "height", "padheight", "sizey", "dy"],
+    "shape": ["shape", "padshape", "pad_shape"],
     "outline": ["outline", "boardoutline", "board", "boardinfo", "boardbox"],
 }
 
@@ -61,14 +62,19 @@ def _pick(d, names):
 
 
 def get_path(obj, path):
-    """点路径取值，如 'board.outline'；找不到返回 None"""
+    """点路径取值，如 'board.outline'；列表可用数字下标，如 'pads.0.shape.1'；找不到返回 None"""
     cur = obj
-    for part in path.split("."):
+    for part in str(path).split("."):
         if isinstance(cur, dict):
             lk = _lower(cur)
             if part.lower() not in lk:
                 return None
             cur = lk[part.lower()]
+        elif isinstance(cur, list) and part.isdigit():
+            idx = int(part)
+            if idx >= len(cur):
+                return None
+            cur = cur[idx]
         else:
             return None
     return cur
@@ -88,6 +94,58 @@ def find_components(raw):
     return None
 
 
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _bbox_from_points(pts):
+    """从点列/点字典/多边形嵌套结构里算外接框。"""
+    xs, ys = [], []
+
+    def add_point(p):
+        if isinstance(p, dict):
+            lk = _lower(p)
+            if _is_num(lk.get("x")) and _is_num(lk.get("y")):
+                xs.append(float(lk["x"]))
+                ys.append(float(lk["y"]))
+                return
+            for v in lk.values():
+                if isinstance(v, (dict, list, tuple)):
+                    add_point(v)
+        elif isinstance(p, (list, tuple)):
+            if len(p) >= 2 and _is_num(p[0]) and _is_num(p[1]):
+                xs.append(float(p[0]))
+                ys.append(float(p[1]))
+            else:
+                for v in p:
+                    add_point(v)
+
+    if isinstance(pts, (list, tuple)):
+        if pts and all(_is_num(q) for q in pts):
+            if len(pts) >= 2 and len(pts) % 2 == 0:
+                for i in range(0, len(pts), 2):
+                    xs.append(float(pts[i]))
+                    ys.append(float(pts[i + 1]))
+        else:
+            for p in pts:
+                add_point(p)
+    elif isinstance(pts, dict):
+        add_point(pts)
+    if not xs:
+        return None
+    return {"minX": min(xs), "minY": min(ys), "maxX": max(xs), "maxY": max(ys)}
+
+
+def _outline_from_value(v):
+    if isinstance(v, dict):
+        return _outline_from_dict(v)
+    if isinstance(v, list):
+        if len(v) >= 4 and all(_is_num(q) for q in v):
+            return {"minX": float(v[0]), "minY": float(v[1]), "maxX": float(v[2]), "maxY": float(v[3])}
+        return _bbox_from_points(v)
+    return None
+
+
 def _outline_from_dict(v):
     lk = _lower(v)
     for ks in (("minx", "miny", "maxx", "maxy"), ("x1", "y1", "x2", "y2"),
@@ -96,9 +154,14 @@ def _outline_from_dict(v):
             a, b, c, d = [float(lk[k]) for k in ks]
             return {"minX": min(a, c), "minY": min(b, d), "maxX": max(a, c), "maxY": max(b, d)}
     for k in ("bbox", "box", "bounds", "rect"):
-        b = lk.get(k)
-        if isinstance(b, list) and len(b) >= 4:
-            return {"minX": float(b[0]), "minY": float(b[1]), "maxX": float(b[2]), "maxY": float(b[3])}
+        o = _outline_from_value(lk.get(k))
+        if o:
+            return o
+    for k in ("points", "vertices", "pointslist", "outlinepoints"):
+        if k in lk:
+            o = _bbox_from_points(lk[k])
+            if o:
+                return o
     return None
 
 
@@ -106,13 +169,10 @@ def find_outline(raw):
     if isinstance(raw, dict):
         lk = _lower(raw)
         for k in ALIASES["outline"]:
-            v = lk.get(k)
-            if isinstance(v, dict):
-                o = _outline_from_dict(v)
+            if k in lk:
+                o = _outline_from_value(lk[k])
                 if o:
                     return o
-            if isinstance(v, list) and len(v) >= 4 and all(isinstance(q, (int, float)) for q in v[:4]):
-                return {"minX": float(v[0]), "minY": float(v[1]), "maxX": float(v[2]), "maxY": float(v[3])}
         for v in lk.values():
             if isinstance(v, dict):
                 o = find_outline(v)
@@ -127,6 +187,19 @@ def _resolve(raw, path_or_none, key, default_aliases=None):
         v = get_path(raw, path_or_none)
         if v is not None:
             return v
+    return None
+
+
+def _size_from_shape(shape):
+    """EasyEDA 等 dump 的焊盘 shape 数组给的是未旋转局部尺寸：['RECT', w, h, ...]。"""
+    if isinstance(shape, (list, tuple)) and len(shape) >= 3 and isinstance(shape[0], str):
+        if shape[0].strip().upper() in ("RECT", "OVAL", "ELLIPSE", "CIRCLE"):
+            try:
+                sw, sh = float(shape[1]), float(shape[2])
+            except (TypeError, ValueError):
+                return None
+            if sw > 0 and sh > 0:
+                return sw, sh
     return None
 
 
@@ -149,20 +222,21 @@ def extract_from_dump(raw, profile=None, outline_override=None, rot_sign=None):
         if isinstance(names, str):
             names = [names]
         for name in names:
-            ov = get_path(raw, name)
-            if isinstance(ov, dict):
-                outline = _outline_from_dict(ov)
-            elif isinstance(ov, list) and len(ov) >= 4 and all(isinstance(q, (int, float)) for q in ov[:4]):
-                outline = {"minX": float(ov[0]), "minY": float(ov[1]), "maxX": float(ov[2]), "maxY": float(ov[3])}
+            outline = _outline_from_value(get_path(raw, name))
             if outline:
                 break
     if outline is None:
         outline = find_outline(raw)
     if outline_override:
-        a = [float(x) for x in outline_override.split(",")]
-        outline = {"minX": a[0], "minY": a[1], "maxX": a[2], "maxY": a[3]}
+        a = [float(x) for x in str(outline_override).replace(" ", "").split(",") if x != ""]
+        if len(a) < 4:
+            raise SandboxError("E_BAD_OUTLINE", "--outline 需要 4 个数 minX,minY,maxX,maxY，收到: %r" % outline_override,
+                               "例：--outline=-5,-5,3154.6,2367.2")
+        outline = {"minX": min(a[0], a[2]), "minY": min(a[1], a[3]),
+                   "maxX": max(a[0], a[2]), "maxY": max(a[1], a[3])}
 
     out, max_err, total_pads = [], 0.0, 0
+    size_sources = {"shape": 0, "fields": 0, "swapped_aabb": 0}
     for c in comps_raw:
         def cp(key):
             names = profile.get(key) or ALIASES[key]
@@ -187,10 +261,24 @@ def extract_from_dump(raw, profile=None, outline_override=None, rot_sign=None):
                 return _pick(p, names)
             num, net = pp("num"), pp("net") or ""
             px, py, w, h = pp("px"), pp("py"), pp("w"), pp("h")
-            if num is None or px is None or py is None or w is None or h is None:
+            shape = pp("shape")
+            local_size = _size_from_shape(shape)
+            if num is None or px is None or py is None or (local_size is None and (w is None or h is None)):
                 raise SandboxError("E_SCHEMA_PAD", "焊盘字段缺失 at %s keys=%s" % (des, list(p.keys())),
-                                   "按 probe 输出写 profile 的 num/net/px/py/w/h")
-            px, py, w, h = float(px), float(py), float(w), float(h)
+                                   "按 probe 输出写 profile 的 num/net/px/py/w/h；或确保 shape 为 ['RECT',w,h,...]")
+            px, py = float(px), float(py)
+            if local_size is not None:
+                w, h = local_size
+                size_sources["shape"] += 1
+            else:
+                w, h = float(w), float(h)
+                # EasyEDA dump 的 width/height 是旋转后的轴对齐外包尺寸；没 shape 可读时，
+                # 对 rot=90/270 按本地宽高对调，profile 里 wh_are_rotated_bbox=true 才启用。
+                if profile.get("wh_are_rotated_bbox") and norm_rot(rot) in (90, 270):
+                    w, h = h, w
+                    size_sources["swapped_aabb"] += 1
+                else:
+                    size_sources["fields"] += 1
             dx, dy = rpt(px - x, py - y, -rot)
             bx, by = rpt(dx, dy, rot)
             max_err = max(max_err, math.hypot(x + bx - px, y + by - py))
@@ -210,6 +298,8 @@ def extract_from_dump(raw, profile=None, outline_override=None, rot_sign=None):
     nets = set(p["net"] for c in out for p in c["pads"] if p["net"])
     stats = {"comps": len(out), "pads": total_pads, "nets": len(nets),
              "roundtrip_max_err": max_err,
+             "outline": outline,
+             "pad_size_source": size_sources,
              "rot_histogram": {str(k): sum(1 for c in out if c["rot"] == k) for k in sorted(set(c["rot"] for c in out))}}
     return {"outline": outline, "comps": out}, stats
 
