@@ -1,0 +1,78 @@
+name: publish-ecosystem
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/publish-ecosystem.yml
+
+permissions:
+  contents: read
+
+jobs:
+  set-topics:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set repository topics
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+
+          token = os.environ.get("GH_PAT", "").strip()
+          if not token:
+              print("GH_PAT Actions secret is not set; skipping repository topics.")
+              raise SystemExit(0)
+
+          repo = os.environ["REPOSITORY"]
+          url = f"https://api.github.com/repos/{repo}/topics"
+          body = json.dumps({"names": ["dsh-plugin", "deepseek-harness", "pcb", "easyeda"]}).encode()
+          req = urllib.request.Request(
+              url,
+              data=body,
+              method="PUT",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "Content-Type": "application/json",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  payload = json.load(resp)
+                  print("HTTP", resp.status)
+                  print("topics:", ", ".join(payload.get("names", [])))
+          except urllib.error.HTTPError as exc:
+              print("GitHub API error:", exc.code, exc.read().decode("utf-8", "replace"))
+              raise SystemExit(1)
+          PY
+
+  publish-npm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check npm secret
+        id: npm-check
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "NPM_TOKEN Actions secret is not set; skipping npm publish."
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.npm-check.outputs.present == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.npm-check.outputs.present == 'true'
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Publish dsh-pcb-layout-sandbox to npm
+        if: steps.npm-check.outputs.present == 'true'
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
