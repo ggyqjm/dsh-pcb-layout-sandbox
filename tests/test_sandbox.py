@@ -187,6 +187,20 @@ class SandboxTest(unittest.TestCase):
             self.assertFalse(data["ok"])
             self.assertIn("matplotlib", data.get("note", ""))
 
+    def test_compare_without_png(self):
+        self.run_cli("extract", "--dump", self.write("dump.json", make_dump()), "--out", self.p("comps.json"))
+        self.write("cons.json", CONS)
+        self.write("place.json", {"C5": [115, 470, 0]})
+        rc, out, err = self.run_cli("compare", "--comps", self.p("comps.json"), "--place", self.p("place.json"),
+                                    "--constraints", self.p("cons.json"))
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertTrue(data["ok"])
+        self.assertIsNone(data["png"])
+        self.assertIn("未传 --png", data.get("note", ""))
+        self.assertTrue(data["right"]["legal"])
+        self.assertFalse(data["left"]["legal"])
+
     def test_structured_error(self):
         rc, out, err = self.run_cli("extract", "--dump", self.p("nope.json"), "--out", self.p("x.json"))
         self.assertEqual(rc, 2)
