@@ -138,7 +138,7 @@ writeFileSync(join(TMP, 'seed_c5.json'), JSON.stringify({ C5: [115, 470, 0] }), 
 
 try {
   const d = await run({ action: 'describe', ...ws })
-  record('describe 自述', d.ok === true && d.data.version === '0.2.0' && Boolean(d.data.commands?.eval), d.summary)
+  record('describe 自述', d.ok === true && d.data.version === '0.3.0' && Boolean(d.data.commands?.eval), d.summary)
 } catch (e) { record('describe 自述', false, e.message) }
 
 try {
@@ -154,6 +154,14 @@ try {
 } catch (e) { record('extract', false, e.message) }
 
 try {
+  const x = await run({ action: 'extract', dump: 'dump.json', ...ws })
+  record('extract 省略 out 时写入默认 pcb/sandbox/comps.json，并带下一步提示',
+    x.ok === true && String(x.data?.out ?? '').replace(/\\/g, '/').endsWith('pcb/sandbox/comps.json')
+      && existsSync(join(TMP, 'pcb', 'sandbox', 'comps.json')) && typeof x.next === 'string' && x.next.length > 0,
+    x.summary)
+} catch (e) { record('extract 默认输出', false, e.message) }
+
+try {
   const e = await run({ action: 'eval', comps: 'comps.json', constraints: 'constraints.json', json: 'base_result.json', ...ws })
   const legalData = e.data ?? {}
   record('eval 基线：C5 去耦违规 → ok=false、exit_code=1、data 仍完整',
@@ -161,6 +169,15 @@ try {
       && typeof legalData.crossings === 'number' && existsSync(join(TMP, 'base_result.json')),
     e.summary)
 } catch (e) { record('eval 基线', false, e.message) }
+
+try {
+  mkdirSync(join(TMP, 'pcb', 'sandbox'), { recursive: true })
+  writeFileSync(join(TMP, 'pcb', 'sandbox', 'constraints.json'), JSON.stringify(CONS), 'utf8')
+  const e = await run({ action: 'eval', comps: 'comps.json', ...ws })
+  record('eval 省略 constraints 时自动读取 pcb/sandbox/constraints.json',
+    e.ok === false && e.data?.legal === false && e.data?.constraint_violation_count >= 1,
+    e.summary)
+} catch (e) { record('eval 自动约束', false, e.message) }
 
 try {
   const e = await run({ action: 'eval', comps: 'comps.json', place: 'place_c5.json', constraints: 'constraints.json', dist: ['C5.1:U1.1'], png: 'out/legal.png', ...ws })
@@ -186,14 +203,24 @@ try {
 } catch (e) { record('compare place_data', false, e.message) }
 
 try {
+  const c = await run({ action: 'compare', comps: 'comps.json', place: { C5: [115, 470, 0] }, constraints: 'constraints.json', ...ws })
+  const rendered = c.ok === true && c.data?.ok === true
+    && existsSync(join(TMP, 'pcb', 'sandbox', 'compare.png')) && Boolean(c.image)
+  const degraded = c.exit_code === 1 && c.data?.ok === false && Boolean(c.pngNote)
+  record('compare 直接传 place 对象、省略 png 时用默认对比图路径',
+    (rendered || degraded) && c.data?.right?.legal === true,
+    `${c.summary}；${rendered ? 'PNG 已内联' : c.pngNote}`)
+} catch (e) { record('compare 默认出图', false, e.message) }
+
+try {
   const c = await run({ action: 'check', comps: 'comps.json', place_data: { C5: [115, 470, 0] }, constraints: 'constraints.json', ...ws })
   record('check（place_data 免落盘）LEGAL', c.ok === true && /^LEGAL/.test(c.text ?? ''), c.summary)
 } catch (e) { record('check', false, e.message) }
 
 try {
-  const o = await run({ action: 'opt', comps: 'comps.json', seed: 'seed_c5.json', constraints: 'constraints.json', out: 'best.json', iters: 60, time_limit: 5, ...ws })
-  record('opt 从合法 seed 细化：out 落盘且 best legal',
-    o.ok === true && o.data.best?.legal === true && existsSync(join(TMP, 'best.json')) && typeof o.data.changed_count === 'number',
+  const o = await run({ action: 'opt', comps: 'comps.json', seed: 'seed_c5.json', constraints: 'constraints.json', iters: 60, time_limit: 5, ...ws })
+  record('opt 从合法 seed 细化：省略 out 时写入默认 pcb/sandbox/best.json 且 best legal',
+    o.ok === true && o.data.best?.legal === true && existsSync(join(TMP, 'pcb', 'sandbox', 'best.json')) && typeof o.data.changed_count === 'number',
     o.summary)
 } catch (e) { record('opt', false, e.message) }
 
